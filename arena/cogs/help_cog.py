@@ -1,0 +1,315 @@
+"""/help: every feature explained, one page per topic, with a dropdown to switch pages.
+
+Pages use this server's real settings (coins per win, prices, limits...) and its channels,
+and command names are clickable when Discord knows their ids.
+"""
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from .. import config, db, utils
+from ..emojis import E, rank_label
+from ..services.store import price
+
+HELP_TIMEOUT = 15 * 60
+
+# key -> (label, emoji name, one-line description shown in the dropdown)
+TOPICS = {
+    "start":     ("Start here", "arena_logo", "What the arena is and how to begin"),
+    "register":  ("Register", "stats", "Join with a screenshot of your profile"),
+    "challenge": ("Challenge", "challenge", "Start a 1v1: tier, class, map, bets and more"),
+    "results":   ("Match ticket & results", "judge", "Play, submit /result, review and disputes"),
+    "coins":     ("War Coins, bets & store", "war_coin", "Earn, bet and redeem VIP / Bundle"),
+    "ranks":     ("Ranks & stats", "rank_up", "Rank up and down, profile, leaderboards"),
+    "staff":     ("Staff guide", "pending", "Judges and Organizers: reviews, /close, orders"),
+    "admin":     ("Admin commands", "dispute", "/admin tools and settings"),
+    "setup":     ("Server setup", "store", "/setup roles, channels and the ticket category"),
+    "commands":  ("All commands", "trophy", "Every command on one page"),
+}
+
+
+def _cmd(client: discord.Client, name: str) -> str:
+    """Clickable </command:id> mention, or plain /command if the id isn't known."""
+    ids = getattr(client, "command_ids", {}) or {}
+    root = name.split(" ")[0]
+    return f"</{name}:{ids[root]}>" if root in ids else f"`/{name}`"
+
+
+def _chan(guild: discord.Guild, key: str, fallback: str) -> str:
+    channel = utils.guild_channel(guild, key, fallback=False)
+    return channel.mention if channel else fallback
+
+
+def _upto(items: list[str]) -> str:
+    return " → ".join(items)
+
+
+# ---------------------------------------------------------------- pages
+def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Embed:
+    gid = guild.id
+    c = lambda name: _cmd(client, name)  # noqa: E731
+    s = lambda key: db.get_int(gid, key)  # noqa: E731
+    arena = _chan(guild, "ch_arena", "the Arena channel")
+    label, emoji, _ = TOPICS[topic]
+    embed = discord.Embed(title=f"{E(emoji)} {config.BOT_NAME} Help · {label}", color=config.COLOR_MAIN)
+
+    if topic == "start":
+        embed.description = (
+            f"**{config.BOT_NAME}** is the 1v1 arena of this server. Fight other players, earn "
+            f"{E('war_coin')} **War Coins**, climb the **ranks** and spend your coins in the **store**.\n\n"
+            f"**Getting started**\n"
+            f"**1.** {c('register')} with a screenshot of your in-game profile in "
+            f"{_chan(guild, 'ch_registration', 'the Registration channel')}. Staff approve you.\n"
+            f"**2.** {c('challenge')} a player of your rank or higher in {arena}.\n"
+            f"**3.** When they accept, a private **match ticket** channel opens for the two of you.\n"
+            f"**4.** Play. The **winner** uses {c('result')} in the ticket with 1–5 screenshots.\n"
+            f"**5.** A Judge and an Organizer check it. You get **{s('wc_per_win'):,} WC** per win.\n\n"
+            "You need the **verified** role to play.\n"
+            + (f"Use {c('profile')}, {c('store')}, {c('leaderboard')} and the other player commands in "
+               f"{_chan(guild, 'ch_players', 'Players Chat')}.\n" if db.get_id(gid, "ch_players") else "")
+            + f"Pick a topic below to learn more, or use {c('rules')} for the short version."
+        )
+        embed.add_field(name="Topics", inline=False, value="\n".join(
+            f"{E(e)} **{lbl}**: {desc}" for key, (lbl, e, desc) in TOPICS.items() if key != "start"))
+
+    elif topic == "register":
+        embed.description = (
+            f"**{c('register')} `screenshot:`** your **profile screen** (it must show your Player ID, title and likes).\n\n"
+            f"**What happens**\n"
+            f"• The bot reads your **Player ID, name, clan tag, title and likes** from the screenshot.\n"
+            f"• You see what it read: press **Confirm** if it's right, **Edit** to fix anything, or **Cancel**.\n"
+            f"• If it can't read the image, press **Enter details** and type them yourself.\n"
+            f"• Staff check your screenshot in Staff Chat and **approve** or **reject** you. You get a DM either way.\n\n"
+            f"**Your starting rank** comes from your profile:\n"
+            f"{rank_label(config.ASCENDANT)}: **Legend** title or {s('likes_ascendant'):,}+ likes\n"
+            f"{rank_label(config.VETERAN)}: **Hero** title or {s('likes_veteran'):,}+ likes\n"
+            f"{rank_label(config.AMATEUR)}: {s('likes_amateur'):,}+ likes\n"
+            f"{rank_label(config.NEWBIE)}: everyone else\n"
+            f"{rank_label(config.IMMORTAL)} can only be earned by winning.\n\n"
+            f"**Rules**\n"
+            f"• One game account (Player ID) can only be registered **once**.\n"
+            f"• You need the **verified** role.\n"
+            f"• The bot reads up to 3 screenshots per player per hour. After that, type your details.\n"
+            f"• Each screen expires after 15 minutes. Just run {c('register')} again."
+        )
+
+    elif topic == "challenge":
+        embed.description = (
+            f"**{c('challenge')}** in {arena}. The opponent gets **Accept / Decline** in their DMs "
+            f"(or on the card, if their DMs are closed).\n"
+            f"The challenge expires after **{s('challenge_expiry_minutes')} min**. You can cancel it until it's accepted."
+        )
+        embed.add_field(name="Required", inline=False, value=(
+            "`opponent` the player you want to fight\n"
+            f"`tier` {' / '.join(config.TIERS)}\n"
+            f"`class` {', '.join(config.SHIP_CLASSES)}"))
+        embed.add_field(name="Optional", inline=False, value=(
+            "`ship` ship category allowed\n"
+            "`equipment` equipment category allowed\n"
+            f"`map` one of {len(config.MAPS)} maps, or **Random** (the bot picks)\n"
+            "`betting` War Coins each player bets: the winner takes both\n"
+            f"`best-of` {' / '.join(f'Bo{n}' for n in config.BEST_OF)}\n"
+            "`tour-name` tournament name\n"
+            "`additional-rules` anything else you agree on"))
+        embed.add_field(name="➕ Ship & equipment categories", inline=False, value=(
+            "Picking a category allows it **and every one above it**:\n"
+            f"Ships: {_upto(config.SHIP_CATEGORIES)}\n"
+            f"Equipment: {_upto(config.EQUIPMENT_CATEGORIES)}\n"
+            "Example: `ship: +Ranked` = Dollars, Gold, Battle Pass and Ranked ships."))
+        embed.add_field(name="Who you can challenge", inline=False, value=(
+            f"{E('rank_up')} **Challenge up, never down:** only your rank or higher.\n"
+            f"{E('pending')} **One match at a time:** nobody can send or get a challenge while they have one "
+            "waiting to be accepted or being played. Results waiting for staff don't count.\n"
+            + (f"Max **{s('pair_daily_limit')}** matches against the same player per 24h." if s("pair_daily_limit") else "")))
+
+    elif topic == "results":
+        hours = s("result_timeout_hours")
+        embed.description = (
+            "**Match ticket**\n"
+            "When a challenge is accepted, the bot opens a **private ticket channel** like `#match-12-you-vs-them`, "
+            "posts the rules and pings you both plus the Judges and Organizers. Only the two players and staff can "
+            "see it. Use it to sort out the lobby. Everything in it is saved in the transcript.\n\n"
+            "**Submitting the result**\n"
+            f"The **winner** uses {c('result')} **in the ticket** with 1–5 screenshots "
+            f"(or {c('result')} `match:<number>` in {arena}).\n"
+            + (f"You have **{hours}h** after accepting. You'll get a reminder {s('deadline_reminder_hours')}h before. "
+               f"With no result, the match is closed with no coins paid and bets refunded.\n\n" if hours else "\n")
+            + f"**Review (2 steps)**\n"
+            f"{E('judge')} **1. Judge** checks the screenshots: Confirm Winner, Other Player Won, or Reject.\n"
+            f"{E('accept')} **2. Organizer** gives final approval. This must be a different person from the Judge.\n"
+            f"Then coins and bets are paid, ranks update, and the result is posted in "
+            f"{_chan(guild, 'ch_results', 'Results')}.\n\n"
+            f"**Something wrong?**\n"
+            f"{E('dispute')} The loser gets a DM with a **Dispute** button. It sends the result back to the Judges.\n"
+            f"{E('decline')} If staff reject a result, the match stays open and the winner can submit again.\n\n"
+            "**Closing the ticket**\n"
+            f"After the result, an **Organizer** uses {c('close')}. The bot saves an **HTML transcript** "
+            f"(rules, screenshots, timeline, chat) in Transcripts and deletes the ticket."
+        )
+
+    elif topic == "coins":
+        embed.description = (
+            f"**Earning**\n"
+            f"{E('war_coin')} Every approved win pays **{s('wc_per_win'):,} WC**.\n"
+            f"The coins leaderboard ranks **total earned**, so spending doesn't drop you.\n\n"
+            f"**Bets**\n"
+            f"Add `betting:` to {c('challenge')}. Both players bet the same amount.\n"
+            f"• The bot **takes both bets when the challenge is accepted**, so you need the coins then.\n"
+            f"• The **winner gets both**. Only the opponent's bet counts as earned.\n"
+            f"• The match is voided or closed for no result? **Both bets are refunded.**\n"
+            + (f"• The most you can bet is **{s('max_bet'):,} WC**.\n" if s("max_bet") else "")
+            + f"\n**Store** ({c('store')} to see stock, {c('redeem')} to buy)\n"
+            f"{E('vip')} **VIP**: {price(gid, 'vip'):,} WC · {s('stock_vip')} per month\n"
+            f"{E('bundle')} **Bundle**: {price(gid, 'bundle'):,} WC · {s('stock_bundle')} per month\n"
+            + (f"Limit: **{s('redeem_limit_per_month')}** item(s) per player per month.\n" if s("redeem_limit_per_month") else "")
+            + "Stock is first come, first served and restocks on the 1st of every month.\n"
+            "After you redeem, an **Organizer** delivers it in-game. If it can't be delivered, you get a refund."
+        )
+
+    elif topic == "ranks":
+        need = s("streak_to_move")
+        embed.description = (
+            "**Ranks** (highest first)\n" + "\n".join(rank_label(t) for t in sorted(config.RANKS, reverse=True))
+            + f"\n\n{E('rank_up')} **{need} wins in a row** = rank up\n"
+            f"{E('rank_down')} **{need} losses in a row** = rank down\n"
+            f"Your streak resets after every rank change. Rank-ups are announced, and your rank role updates automatically.\n\n"
+            f"**Your stats**\n"
+            f"{c('profile')}: rank, coins, record, win rate, streaks (add `player:` to see someone else)\n"
+            f"{c('history')}: recent completed matches\n"
+            f"{c('matches')}: your open challenges and matches\n"
+            f"{c('leaderboard')}: Top 10 by **War Coins earned** or **Most Wins**"
+            + (f"\n\nLive boards: {_chan(guild, 'ch_leaderboard', '')}" if db.get_id(gid, "ch_leaderboard") else "")
+        )
+
+    elif topic == "staff":
+        embed.description = (
+            f"**Registrations** (Judge or Organizer) in {_chan(guild, 'ch_staff', 'Staff Chat')}\n"
+            f"Check the screenshot matches the details. 🤖 means read by the bot, ✏️ means changed by the player. "
+            f"Press **Approve** or **Reject** (with a reason).\n\n"
+            f"**Results** in {_chan(guild, 'ch_review', 'Result Review')}\n"
+            f"{E('judge')} **Judge (stage 1):** Confirm Winner · Other Player Won · Reject\n"
+            f"{E('accept')} **Organizer (stage 2):** Final Approve · Reject\n"
+            f"You can't review your own match, and the Organizer must be a different person from the Judge. "
+            f"Disputes come back to stage 1 and are flagged in Staff Chat. Results waiting more than "
+            f"{s('review_reminder_hours')}h ping staff.\n\n"
+            f"**Closing match tickets** (Organizer)\n"
+            f"Use {c('close')} in a finished room, or {c('close')} `match:<number>` anywhere. The match must be "
+            f"approved, voided or expired. To stop a running match, use {c('admin void')} first.\n"
+            f"The transcript is a **.html file**: download it and open it in Chrome.\n\n"
+            f"**Store orders** (Organizer) in {_chan(guild, 'ch_orders', 'Store Orders')}\n"
+            f"Deliver the item in-game, then press **Delivered**. **Refund** returns the coins and the stock."
+        )
+
+    elif topic == "admin":
+        embed.description = (
+            f"For **Organizers** and the **Server Owner**.\n\n"
+            f"{c('admin coins')} `player amount reason`: add or remove War Coins (negative removes)\n"
+            f"{c('admin setrank')} `player rank`: change a rank (resets the streak)\n"
+            f"{c('admin ban')} / {c('admin unban')} `player`: block or allow a player\n"
+            f"{c('admin void')} `match reason`: cancel an unfinished match (no coins, bets refunded)\n"
+            f"{c('admin unregister')} `player`: remove a player (they can register again)\n"
+            f"{c('admin restock')}: refill the store to the monthly amounts\n"
+            f"{c('admin stock')} `item amount`: set how many are left this month\n"
+            f"{c('admin config')} `setting value`: change a setting (below)\n"
+            f"{c('admin backup')}: download the database (bot owner only, private)"
+        )
+        embed.add_field(name="Settings (current value)", inline=False, value="\n".join(
+            f"`{k}` **{db.get_int(gid, k):,}**" for k in config.DEFAULT_SETTINGS)[:1024])
+
+    elif topic == "setup":
+        embed.description = (
+            f"For server admins (**Manage Server**).\n\n"
+            f"{c('setup roles')}: Judge, Organizer, Server Owner, verified and unverified roles\n"
+            f"{c('setup rank-roles')}: a Discord role per rank (the bot's role must be **above** them)\n"
+            f"{c('setup channels')}: pick the arena channels, **players_chat** and the **ticket_category**\n"
+            f"{c('setup clear-channel')}: unset one channel\n"
+            f"{c('setup post-leaderboard')}: post the live Top 10 boards again\n"
+            f"{c('setup view')}: check everything is set\n\n"
+            f"**Required:** Result Review and Results channels, plus Judge and Organizer roles.\n"
+            f"**For /close:** a Transcripts channel.\n"
+            f"**Tickets:** the bot needs **Manage Channels** and **Manage Roles** in the ticket category. Without one, tickets "
+            f"open next to the Arena channel.\n"
+            f"In every channel the bot needs View Channel, Send Messages, Embed Links and Attach Files."
+        )
+
+    elif topic == "commands":
+        embed.add_field(name="Players", inline=False, value=(
+            f"{c('register')} join the arena\n{c('challenge')} start a 1v1\n{c('result')} submit your win\n"
+            f"{c('matches')} your open matches\n{c('profile')} stats\n{c('history')} recent matches\n"
+            f"{c('leaderboard')} Top 10\n{c('store')} store stock\n{c('redeem')} buy an item\n"
+            f"{c('rules')} short rules\n{c('help')} this guide"))
+        embed.add_field(name="Organizers", inline=False, value=(
+            f"{c('close')} close a match ticket and save the transcript\n"
+            f"{c('admin coins')} {c('admin setrank')} {c('admin ban')} {c('admin unban')} {c('admin void')} "
+            f"{c('admin unregister')} {c('admin restock')} {c('admin stock')} {c('admin config')} {c('admin backup')}"))
+        embed.add_field(name="Server admins", inline=False, value=(
+            f"{c('setup roles')} {c('setup rank-roles')} {c('setup channels')} {c('setup clear-channel')} "
+            f"{c('setup view')} {c('setup post-leaderboard')}"))
+        embed.add_field(name="Buttons", inline=False, value=(
+            "**Accept / Decline / Cancel** on challenges · **Dispute** in the loser's DM · "
+            "Judge / Organizer review buttons · **Approve / Reject** registrations · **Delivered / Refund** orders"))
+
+    embed.set_footer(text=f"{config.BOT_NAME} · use the menu below to switch topics")
+    return embed
+
+
+# ---------------------------------------------------------------- dropdown
+class HelpView(discord.ui.View):
+    def __init__(self, owner_id: int, current: str):
+        super().__init__(timeout=HELP_TIMEOUT)
+        self.owner_id = owner_id
+        self.message: discord.Message | None = None
+        self.select = discord.ui.Select(placeholder="Pick a help topic…", options=[
+            discord.SelectOption(label=lbl, value=key, description=desc[:100], emoji=_option_emoji(e),
+                                 default=key == current)
+            for key, (lbl, e, desc) in TOPICS.items()])
+        self.select.callback = self.switch
+        self.add_item(self.select)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await utils.say(interaction, f"This menu belongs to <@{self.owner_id}>. Use `/help` to open your own.",
+                            "error", allowed_mentions=discord.AllowedMentions.none())
+            return False
+        return True
+
+    async def switch(self, interaction: discord.Interaction):
+        topic = self.select.values[0]
+        for opt in self.select.options:
+            opt.default = opt.value == topic
+        await interaction.response.edit_message(embed=page(topic, interaction.guild, interaction.client), view=self)
+
+    async def on_timeout(self):
+        if self.message is not None:
+            try:
+                await self.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+
+def _option_emoji(name: str):
+    """Select options accept unicode or custom emojis; E() may return either form."""
+    value = E(name)
+    try:
+        return discord.PartialEmoji.from_str(value)
+    except Exception:
+        return None
+
+
+class Help(commands.Cog):
+    def __init__(self, bot: commands.Bot):
+        self.bot = bot
+
+    @app_commands.command(name="help", description="How to use Topgun Arena: every feature explained")
+    @app_commands.guild_only()
+    @app_commands.describe(topic="Jump straight to a topic")
+    @app_commands.choices(topic=[app_commands.Choice(name=lbl, value=key) for key, (lbl, _, _) in TOPICS.items()])
+    async def help(self, interaction: discord.Interaction, topic: app_commands.Choice[str] | None = None):
+        key = topic.value if topic else "start"
+        view = HelpView(interaction.user.id, key)
+        await interaction.response.send_message(embed=page(key, interaction.guild, interaction.client), view=view)
+        view.message = await interaction.original_response()
+
+
+async def setup(bot: commands.Bot):
+    await bot.add_cog(Help(bot))

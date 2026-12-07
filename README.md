@@ -1,0 +1,549 @@
+# ⚔️ Topgun Arena
+
+A Discord bot for **1v1 challenges** with private match tickets, a two-step staff review, **War Coins**,
+coin bets, **5 ranks** that move on win/loss streaks, a monthly redeem **store**, and **HTML match transcripts**.
+Players register with one screenshot of their in-game profile, and **Google Gemini** reads the details.
+
+It runs in several servers at once. Each server has its own players, coins, ranks, stock and settings.
+
+---
+
+## Contents
+
+1. [Features](#1-features)
+2. [What you need](#2-what-you-need)
+3. [Create the bot in the Discord Developer Portal](#3-create-the-bot-in-the-discord-developer-portal)
+4. [Install and run](#4-install-and-run)
+5. [Set up a server](#5-set-up-a-server)
+6. [How a match works](#6-how-a-match-works)
+7. [Player guide](#7-player-guide)
+8. [Staff guide](#8-staff-guide)
+9. [Commands](#9-commands)
+10. [Settings](#10-settings)
+11. [Registration with Google Gemini](#11-registration-with-google-gemini)
+12. [Match tickets and HTML transcripts](#12-match-tickets-and-html-transcripts)
+13. [Data, backups and the database](#13-data-backups-and-the-database)
+14. [Custom emojis](#14-custom-emojis)
+15. [Project files](#15-project-files)
+16. [Troubleshooting](#16-troubleshooting)
+
+---
+
+## 1. Features
+
+| Area | What it does |
+|---|---|
+| **Registration** | `/register` with a profile screenshot. Gemini reads the Player ID, name, clan tag, title and likes. The player confirms or edits, then staff approve. One game account per player. |
+| **Challenges** | `/challenge` with tier, class, ship and equipment categories, map (or random), best-of, tournament name, extra rules and an optional **War Coin bet**. Challenge up only, one match at a time. |
+| **Match tickets** | Each accepted challenge gets a **private ticket channel** with the rules, pinging both players, Judges and Organizers. |
+| **Results** | The winner submits 1–5 screenshots. **Judge** confirms, then an **Organizer** gives final approval. The loser can **dispute**. |
+| **Transcripts** | `/close` saves the whole match (rules, result, screenshots, timeline, ticket chat) as one **`.html` file** that opens in Chrome. |
+| **War Coins** | Paid per win, plus bets. The leaderboard ranks **total earned**. |
+| **Ranks** | Newbie → Amateur → Veteran → Ascendant → Immortal. 3 wins in a row = up, 3 losses = down. Rank roles sync automatically. |
+| **Store** | VIP and Bundle with monthly stock and a monthly limit per player. Organizers deliver and can refund. |
+| **Automation** | Challenge expiry, result deadlines with reminders, overdue-review pings, monthly restock, daily backups and daily database cleanup. |
+| **Look** | Every message is an embed with the Topgun custom emojis. No hidden replies. Errors remove themselves after 20 seconds. |
+| **Help** | `/help` explains every feature in-app, with a topic menu and this server's real settings. |
+
+---
+
+## 2. What you need
+
+* **Python 3.11 or newer**
+* A **Discord bot token** (section 3)
+* A **Google Gemini API key**: free, optional (section 11)
+* A host that keeps the bot running, for example **bot-hosting.net** (Pterodactyl panel)
+
+Python packages (installed from `requirements.txt`): `discord.py`, `python-dotenv`, `tzdata`, `google-genai`, `Pillow`.
+
+---
+
+## 3. Create the bot in the Discord Developer Portal
+
+1. Go to https://discord.com/developers/applications → **New Application** → name it `Topgun Arena`.
+2. **Bot** tab → **Reset Token** → copy the token. You'll put it in `.env`.
+   No privileged intents are needed, so leave all three switches **off**.
+3. **Installation** / **OAuth2 → URL Generator**:
+   * Scopes: `bot`, `applications.commands`
+   * Bot permissions:
+
+     | Permission | Used for |
+     |---|---|
+     | Manage Channels | Creating and deleting match tickets |
+     | Manage Roles | Giving rank roles, and setting ticket permissions |
+     | View Channels, Send Messages, Send Messages in Threads | Everything |
+     | Embed Links, Attach Files | Cards, screenshots, transcripts |
+     | Read Message History | Reading the ticket chat for transcripts |
+     | Mention Everyone | Pinging the Judge / Organizer roles |
+   * Open the generated link and invite the bot.
+4. Optional: **Emojis** tab → upload custom emojis (section 14).
+
+---
+
+## 4. Install and run
+
+### The `.env` file
+
+Copy `.env.example` to `.env` and fill it in. **Never share `.env` or upload it to GitHub.** It's already in `.gitignore`.
+
+| Variable | Example | Meaning |
+|---|---|---|
+| `DISCORD_TOKEN` | `MTQ…` | The bot token from step 3 |
+| `OWNER_IDS` | `123456789012345678` | Your Discord user ID (comma separated for more). Allows `/admin backup` and full powers |
+| `TIMEZONE` | `Asia/Kolkata` | Used for the monthly restock, daily backups and transcript times |
+| `DB_PATH` | `data/arena.db` | Where the database file lives |
+| `GEMINI_API_KEY` | `AIza…` | Optional. Turns on screenshot reading for `/register` |
+| `GEMINI_MODEL` | `gemini-2.5-flash,gemini-flash-lite-latest` | Optional. Models to try, in order |
+
+### Run on your PC
+
+```bash
+pip install -r requirements.txt
+python main.py
+```
+
+The console shows `Synced 14 slash commands` and `Logged in as Topgun Arena#…`.
+**Run only one copy at a time.** Stop the PC copy before starting the hosted one, or players get double replies.
+
+### Run on bot-hosting (Pterodactyl)
+
+1. Create a **Python** server with Python 3.11+.
+2. Upload `main.py`, `requirements.txt`, the `arena/` folder and your `.env` (in **Files**).
+3. Set the startup file to `main.py`. Most panels install `requirements.txt` automatically.
+   If not, run `pip install -r requirements.txt` in the console.
+4. Press **Start** and watch the console for `Logged in as …`.
+
+The database is created on first start. After updating files, press **Restart**.
+Columns added by updates are filled in automatically, with no data lost.
+
+---
+
+## 5. Set up a server
+
+Run these as a server admin (**Manage Server**):
+
+```
+/setup roles       judge:@Judge organizer:@Organizer server_owner:@Owner verified:@verified unverified:@Unverified
+/setup rank-roles  immortal:@Immortal ascendant:@Ascendant veteran:@Veteran amateur:@Amateur newbie:@Newbie
+/setup channels    arena:#arena registration:#registration players_chat:#players-chat
+                   ticket_category:<Match Tickets category> staff_chat:#staff-chat
+                   result_review:#result-review results:#results announcements:#announcements
+                   deadlines:#deadlines transcripts:#transcripts store_orders:#store-orders
+                   leaderboard:#leaderboard bot_log:#bot-log
+/setup view        ← check that everything is set
+```
+
+You can set things a few at a time and run the command again to change one. `/setup clear-channel` unsets a channel.
+
+### Channels
+
+| Channel | Who should see it | What goes there | If not set |
+|---|---|---|---|
+| **Arena** | Everyone | `/challenge`, challenge cards, short results | Commands work anywhere |
+| **Registration** | Everyone | `/register`, "New challenger!" posts | `/register` works anywhere |
+| **Players Chat** | Everyone | Players use `/profile` `/history` `/matches` `/leaderboard` `/store` `/redeem` `/rules` here (staff can use them anywhere; `/help` works everywhere) | Those commands work anywhere |
+| **Ticket category** | Bot only (each ticket gets its own permissions) | One private **match ticket** per accepted challenge: rules embed, pings both players + Judge and Organizer roles | Tickets open next to the Arena channel |
+| **Staff Chat** | Staff | Registration approvals, dispute alerts, overdue-review pings | Uses Result Review |
+| **Result Review** ⭐ | Staff | Judge → Organizer review cards with screenshots | **Required** |
+| **Results** ⭐ | Everyone | Approved results with all screenshots | **Required** |
+| **Announcements** | Everyone | Rank ups/downs, monthly restock | Uses Results |
+| **Deadlines** | Everyone | Expired challenges, deadline reminders, matches closed for no result | Players still get DMs |
+| **Transcripts** | Staff | `.html` transcript of every closed match ticket | **Required for `/close`** |
+| **Store Orders** | Staff | Orders with **Delivered / Refund** buttons | Uses Staff Chat |
+| **Leaderboard** | Everyone | Two auto-updating Top 10 boards | Not posted |
+| **Bot Log** | Staff | Coin changes, staff actions, errors | Not posted |
+
+### Roles
+
+| Bot role | Can do |
+|---|---|
+| **Judge** | Approve registrations, stage 1 result check |
+| **Organizer** | Approve registrations, stage 2 final approval, `/close`, store orders, `/admin` |
+| **Server Owner** | Everything |
+| **verified** | Required to play (`/register`, `/challenge`, `/redeem`) |
+| **Unverified** | Blocked from playing |
+
+The Topgun server's roles are built in, so it can skip `/setup roles`:
+
+| Role | ID |
+|---|---|
+| Judge | `1484921581292621905` |
+| Organizer | `1486257224287260764` |
+| Server Owner | `1503943942335365163` |
+| verified | `1449919292790542428` |
+| Unverified | `1450115092464275456` |
+
+Members with **Manage Server** and the IDs in `OWNER_IDS` always count as Server Owner.
+
+### Checklist
+
+- [ ] The bot's role is **above all rank roles** (Server Settings → Roles), or it can't give them.
+- [ ] The bot has **Manage Channels** and **Manage Roles** in the ticket category.
+- [ ] In every arena channel the bot has **View, Send, Embed Links, Attach Files** (`/setup channels` warns you).
+- [ ] Organizers can use `/admin`: Server Settings → Integrations → Topgun Arena → `/admin` → add the Organizer and Server Owner roles.
+- [ ] `/setup view` says **Arena is ready**.
+
+---
+
+## 6. How a match works
+
+```
+/register ──► staff approve ──► /challenge @player (rules + bet)
+                                     │
+                     opponent: Accept / Decline (DM)
+                                     │ accept: both bets taken
+                                     ▼
+                     🔒 match ticket opens (rules + pings)
+                                     │ play
+                     winner: /result + 1–5 screenshots
+                                     │
+            Judge (stage 1) ──► Organizer (stage 2) ──► approved
+               ▲     │                                   │ coins + bet paid, ranks, posts, DMs
+     dispute ──┘     └─ reject: winner can resubmit       ▼
+                                     Organizer: /close ──► HTML transcript, ticket deleted
+```
+
+| Step | Who | What happens |
+|---|---|---|
+| Register | Player | `/register` + screenshot → confirm/edit → card in Staff Chat |
+| Placement | Judge / Organizer | **Approve** (rank from title/likes) or **Reject** with a reason |
+| Challenge | Player | `/challenge` in Arena. The opponent gets the full rules with Accept/Decline |
+| Accept | Opponent | Both bets are taken, the ticket opens, the deadline starts |
+| Submit | Winner | `/result` in the ticket with 1–5 screenshots. The loser gets a **Dispute** button |
+| Stage 1 | Judge | Confirm Winner · Other Player Won · Reject |
+| Stage 2 | Organizer (not the Judge) | Final Approve · Reject |
+| Approved | Bot | Pays coins and the bet, updates ranks and roles, posts in Arena, ticket and Results, DMs both, refreshes leaderboards, pings Organizers |
+| Close | Organizer | `/close` → HTML transcript in Transcripts → ticket deleted after 10 seconds |
+
+---
+
+## 7. Player guide
+
+### Register
+
+`/register screenshot:` your **profile screen**. The bot shows what it read:
+**Confirm** · **Edit** · **Cancel** (or **Enter details** if it couldn't read the image).
+Staff then approve you, and you get a DM.
+
+Your starting rank:
+
+| Rank | Requirement |
+|---|---|
+| 💎 Ascendant | **Legend** title, or 3,000+ likes |
+| 🛡️ Veteran | **Hero** title, or 1,000+ likes |
+| ⚔️ Amateur | 300+ likes |
+| 🌱 Newbie | Everyone else |
+| 👑 Immortal | Only earned by winning |
+
+One game account (Player ID) can only be registered once.
+
+### Challenge
+
+`/challenge` in the Arena channel:
+
+| Option | Required | Choices |
+|---|---|---|
+| `opponent` | ✅ | The player (your rank or higher) |
+| `tier` | ✅ | Tier-3, Tier-2, Tier-1 |
+| `class` | ✅ | Corvette, Frigate, Destroyer, Cruiser, Battleship, Assault Landing Ship, Ekranoplan, Hovercraft, Submarine, Carrier, Assault Carrier |
+| `ship` | | +Dollars, +Gold, +Battle Pass, +Ranked, +Gacha, +Bundle |
+| `equipment` | | +Dollars, +Gold, +Battle Pass, +Event Pass, +Community, +Ranked, +Gacha, +Bundle |
+| `map` | | Random, New Storm (2024), Arid Frontier, Islands of Iceland, Unexplored Rocks, Arctic, Lost City, Polar Frontier, Hidden Dragon, Monstrous Maelstrom, Two Samurai, Stone Peaks, Viking Bay, Rising Fortress, Greenlands, Old Storm |
+| `betting` | | War Coins each player bets |
+| `best-of` | | Best of 1, 3 or 5 |
+| `tour-name` | | Tournament name |
+| `additional-rules` | | Any extra rules |
+
+* **Ship and equipment categories include everything above the pick.** `ship: +Ranked` allows Dollars, Gold, Battle Pass and Ranked ships.
+* **Challenge up, never down:** only your rank or higher.
+* **One match at a time:** nobody can send or receive a challenge while they have one waiting to be accepted or being played. Results waiting for staff don't count.
+* A maximum of 2 matches against the same player per 24h. The challenge expires after 30 minutes.
+
+### Play and submit
+
+When the challenge is accepted, a private ticket `#match-12-you-vs-them` opens. Sort out the lobby there.
+The **winner** runs `/result` in the ticket with 1–5 screenshots. You have 72 hours, with a reminder 12 hours before the deadline.
+If no result arrives in time, the match closes with no coins paid and bets refunded.
+
+If a result is wrong, the loser presses **Dispute** in their DM and it goes back to the Judges.
+
+### Coins, bets and store
+
+* Each approved win: **100 WC**.
+* **Bets:** both players bet the same amount. Both bets are taken on accept, and the **winner gets both**. If the match is voided or runs out of time, both are refunded.
+* `/store` shows stock. `/redeem` buys. **VIP 1,600 WC** (3 per month) and **Bundle 4,000 WC** (1 per month), with 1 item per player per month. An Organizer delivers it in-game.
+
+### Ranks and stats
+
+3 wins in a row = rank up, 3 losses in a row = rank down. The streak resets after a rank change.
+`/profile` · `/history` · `/matches` · `/leaderboard` (War Coins earned / Most Wins) · `/rules` · `/help`
+If your server has a **Players Chat** channel, use these commands there (`/help` works anywhere).
+
+*(The numbers above are the defaults. Your server may change them with `/admin config`, and `/help` always shows the real values.)*
+
+---
+
+## 8. Staff guide
+
+### Judges and Organizers: registrations (Staff Chat)
+
+The card shows the screenshot and the details. **How the details were filled** tells you what the bot read
+(🤖) and what the player changed (✏️), including what the screenshot said. Check they match, then **Approve** or
+**Reject** (the reason is DMed to the player). Placement can be changed later with `/admin setrank`.
+
+### Results (Result Review)
+
+| Stage | Who | Buttons |
+|---|---|---|
+| 1 | **Judge** | **Confirm Winner** · **Other Player Won** (swaps winner) · **Reject** (with reason) |
+| 2 | **Organizer** | **Final Approve** · **Reject** |
+
+* Nobody can review their own match, and the Organizer must be a different person from the Judge (admins excepted).
+* A dispute sends the result back to stage 1 and alerts Staff Chat.
+* A rejected result returns the match to "in progress" and the winner can resubmit.
+* Results waiting longer than 6 hours ping the right role in Staff Chat.
+
+### Organizers: closing tickets
+
+When a match is approved, voided or timed out, the ticket pings Organizers. Run **`/close`** in the ticket
+(or `/close match:12` anywhere). The bot posts the HTML transcript in Transcripts and deletes the ticket 10 seconds later.
+To stop a match that's still running, use `/admin void` first.
+
+### Organizers: store orders (Store Orders)
+
+Deliver the item in-game, then press **Delivered**. **Refund** gives the coins back and returns the stock.
+
+---
+
+## 9. Commands
+
+Every reply is public. Error replies delete themselves after 20 seconds. The only private reply is `/admin backup`.
+
+### Players
+
+| Command | What it does |
+|---|---|
+| `/help [topic]` | The full in-app guide with a topic menu |
+| `/register screenshot` | Join the arena |
+| `/challenge opponent tier class […]` | Start a 1v1 (see the option table above) |
+| `/result screenshot1 [match] [screenshot2–5]` | Winner submits the result (in the match ticket, `match` isn't needed) |
+| `/matches` | Your open challenges and matches |
+| `/profile [player]` | Rank, coins, record, win rate, streaks |
+| `/history [player]` | Recent completed matches |
+| `/leaderboard [board]` | Top 10: War Coins earned or Most Wins |
+| `/store` | Prices and this month's stock |
+| `/redeem item` | Buy VIP or Bundle |
+| `/rules` | Short rules |
+
+### Organizers
+
+| Command | What it does |
+|---|---|
+| `/close [match]` | Close a finished match ticket and save the HTML transcript |
+| `/admin coins player amount reason` | Add or remove War Coins (negative removes) |
+| `/admin setrank player rank` | Set a rank (resets the streak) |
+| `/admin ban player reason` · `/admin unban player` | Block or allow a player |
+| `/admin void match reason` | Cancel an unfinished match. No coins are paid and bets are refunded |
+| `/admin unregister player` | Remove a player. Their open matches are voided and the opponent's bet is refunded |
+| `/admin restock` | Refill the store to the monthly amounts |
+| `/admin stock item amount` | Set how many are left this month |
+| `/admin config setting value` | Change a setting (section 10) |
+| `/admin backup` | Download the database (bot owner only, private) |
+
+### Server admins
+
+| Command | What it does |
+|---|---|
+| `/setup roles` | Judge, Organizer, Server Owner, verified, unverified |
+| `/setup rank-roles` | A Discord role per rank |
+| `/setup channels` | All arena channels, Players Chat and the ticket category |
+| `/setup clear-channel` | Unset one channel |
+| `/setup view` | Show the setup and settings |
+| `/setup post-leaderboard` | Re-post the live Top 10 boards |
+
+---
+
+## 10. Settings
+
+Change with `/admin config setting value`. Each server has its own.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `wc_per_win` | 100 | War Coins per approved win |
+| `challenge_expiry_minutes` | 30 | How long a challenge waits for Accept |
+| `result_timeout_hours` | 72 | Accepted matches with no result are closed after this (0 = never) |
+| `deadline_reminder_hours` | 12 | Remind players this long before the result deadline |
+| `review_reminder_hours` | 6 | Ping Judge/Organizer if a result waits this long |
+| `pair_daily_limit` | 2 | Max matches vs the same player per 24h (0 = no limit) |
+| `streak_to_move` | 3 | Wins / losses in a row to move rank |
+| `max_bet` | 0 | Max War Coins bet per challenge (0 = no limit) |
+| `price_vip` / `price_bundle` | 1600 / 4000 | Store prices |
+| `stock_vip` / `stock_bundle` | 3 / 1 | Monthly stock (restocks on the 1st) |
+| `redeem_limit_per_month` | 1 | Items one player can buy per month (0 = no limit) |
+| `likes_amateur` / `likes_veteran` / `likes_ascendant` | 300 / 1000 / 3000 | Placement thresholds |
+| `keep_days` | 7 | Days finished matches and coin history stay in the database (0 = forever) |
+
+Game options (tiers, classes, categories, maps) are lists at the top of `arena/config.py`. Edit them there and restart.
+
+---
+
+## 11. Registration with Google Gemini
+
+`/register` sends the screenshot to Google Gemini, which reads the **Player ID, name, clan tag, title and likes**.
+
+1. Get a free key at https://aistudio.google.com/apikey
+2. Put it in `.env` as `GEMINI_API_KEY=...`, both on your PC and on bot-hosting. Then restart.
+3. Optional: `GEMINI_MODEL` lists the models to try in order. If one is busy, the next is used.
+
+* Registration never breaks. With no key, Google down, or an unreadable screenshot, the player types the details instead.
+* Each player gets 3 automatic reads per hour.
+* Screenshots are only stored in Discord (the Staff Chat card). The database keeps the details.
+* **Privacy:** on Google's free tier, Google may use images to improve its products. Use a paid key if that matters.
+* If the key leaks, delete it in AI Studio and make a new one.
+
+---
+
+## 12. Match tickets and HTML transcripts
+
+* **Ticket:** created when the challenge is **accepted**, as `#match-<number>-<player>-vs-<player>` in the ticket category (`/setup channels ticket_category:`). Visible only to the two players, Judges, Organizers and the Server Owner. The first message is the **rules embed** (with the deadline), and it **pings both players and the Judge and Organizer roles**.
+* **Inside the ticket:** players chat and the winner uses `/result`. The bot posts the rejection, approval or void notices there.
+* **`/close` (Organizer):** only for finished matches (approved, voided, expired). The bot reads the whole ticket and builds the transcript.
+* **Transcript:** one `.html` file posted in Transcripts with a summary card. **Download it and open it in Chrome.** It contains:
+  * players, ranks and the winner
+  * all match rules
+  * the result: reward, bet, Judge and Organizer
+  * the result screenshots (click to zoom)
+  * the full timeline
+  * the ticket chat, including images and embeds
+* **Images are built into the file**, so it keeps working after Discord's links expire. Large images are shrunk automatically to stay under Discord's upload limit.
+* **A ticket deleted by hand** is noticed. A running match then carries on in the Arena channel.
+
+---
+
+## 13. Data, backups and the database
+
+Everything is in one SQLite file: `data/arena.db`.
+
+### What is kept
+
+| Kept forever | Deleted after `keep_days` (7) |
+|---|---|
+| **Players:** coins, total earned, rank, wins/losses, streaks, in-game details | Finished matches whose ticket is closed (or that never had one) and their timeline |
+| Server settings, store stock | Coin history (`transactions`) |
+| Running matches, and finished ones whose ticket isn't closed yet | Delivered/refunded orders from earlier months (this month's are kept for the monthly limit) |
+| | Rejected registrations |
+
+The cleanup runs once a day and then shrinks the file. The full story of each match stays in Discord:
+the Results post and the HTML transcript. As a result, `/history` and `/matches` only show the last 7 days.
+
+### Backups
+
+* **Automatic:** `backups/arena_YYYY-MM-DD.db` every day. The last 7 are kept.
+* **Manual:** `/admin backup` (bot owner) sends you the file privately.
+* Download `data/arena.db` from the bot-hosting file manager now and then, to keep your own copy.
+
+### Looking inside
+
+1. **VS Code:** install the **SQLite Viewer** extension, then click the `.db` file.
+2. **[DB Browser for SQLite](https://sqlitebrowser.org)** (free): open the file → **Browse Data**.
+3. **Terminal:** `python tools/view_db.py` (list tables), `python tools/view_db.py players`, or `python tools/view_db.py --sql "SELECT …"`. It opens the file read-only.
+4. **Demo data:** `python tools/make_demo_db.py` builds `demo/arena_demo.db` with sample players and matches.
+
+| Table | One row per | Main columns |
+|---|---|---|
+| `players` | player per server | `rank` (0 Newbie … 4 Immortal), `coins`, `total_earned`, `wins`, `losses`, `streak`, `status`, `banned`, `ingame_id`, `ingame_name`, `clan_tag`, `title`, `likes`, `reg_source` |
+| `matches` | challenge | `status`, rules (`tier`, `ship_class`, `ship_cat`, `equip_cat`, `map`, `best_of`, `tour_name`, `rules`), `bet`, `bet_held`, `winner_id`, `judge_id`, `approver_id`, `room_channel_id`, `closed_at`, `transcript_message_id` |
+| `match_events` | thing that happened in a match | `event`, `actor_id`, `detail` (the transcript timeline) |
+| `transactions` | coin change | `amount`, `balance_after`, `reason` (match_win, bet_stake, bet_win, bet_return, bet_refund, store_purchase, store_refund, admin_adjust) |
+| `orders` | store purchase | `item`, `price`, `month`, `status` |
+| `store_stock` | item per server | `remaining` |
+| `guild_settings` | setting per server | channel/role IDs and `/admin config` values |
+
+Match status flow: `pending → accepted → submitted → judged → approved`, or `declined / expired / cancelled / void`.
+IDs are Discord IDs. Times are Unix seconds (`datetime(created_at, 'unixepoch')` in SQL).
+**Don't edit the live file while the bot is running.** Use `/admin` commands instead.
+
+---
+
+## 14. Custom emojis
+
+The Topgun emojis are set by ID in `arena/config.py` → `EMOJI_IDS`. On startup the console lists any it can't find,
+and those show the normal emoji instead. The bot must be in the server that owns the emoji, or the emoji must be
+uploaded to the bot (**Developer Portal → your app → Emojis**).
+
+Not set yet: `rank_newbie` and `challenge` (crossed swords). Optional: `streak_win`, `streak_loss`, `judge`, `arena_logo`.
+Instead of IDs, you can upload application emojis with these exact names (128×128 PNG, under 256 KB):
+
+| Name | Fallback | Name | Fallback |
+|---|---|---|---|
+| `rank_immortal` | 👑 | `accept` (uses `win`) | ✅ |
+| `rank_ascendant` | 💎 | `decline` (uses `loss`) | ✖️ |
+| `rank_veteran` | 🛡️ | `pending` | ⏳ |
+| `rank_amateur` | ⚔️ | `dispute` | ⚠️ |
+| `rank_newbie` | 🌱 | `judge` | ⚖️ |
+| `war_coin` | 🪙 | `trophy` | 🏆 |
+| `challenge` | ⚔️ | `stats` | 📊 |
+| `win` | ✅ | `store` | 🛒 |
+| `loss` | ❌ | `vip` | 🎟️ |
+| `streak_win` | 🔥 | `bundle` | 🎁 |
+| `streak_loss` | 🧊 | `sold_out` | 🚫 |
+| `rank_up` | ⬆️ | `arena_logo` | 🎯 |
+| `rank_down` | ⬇️ | | |
+
+---
+
+## 15. Project files
+
+```
+main.py                  starts the bot, loads the cogs, syncs slash commands
+requirements.txt         Python packages
+.env.example             template for .env (secrets)
+arena/
+  config.py              ranks, game options, maps, default settings, channels, emoji IDs
+  db.py                  SQLite tables, migrations, cleanup, backup
+  utils.py               permissions, channels, DMs, embed replies
+  ui.py                  all cards (challenge, review, result, profile, rules)
+  buttons.py             persistent buttons that survive restarts
+  emojis.py              custom emoji lookup with fallbacks
+  services/
+    reader.py            Gemini screenshot reader
+    bets.py              holding, paying and refunding bets
+    economy.py           every War Coin change (with ledger)
+    transcript.py        HTML transcript builder
+    players.py           placement and rank rules, rank roles
+    leaderboard.py       Top 10 boards
+    store.py             prices, stock, restock
+  cogs/
+    register.py          /register + registration review
+    challenge.py         /challenge + Accept/Decline/Cancel
+    rooms.py             match tickets + /close
+    results.py           /result, Judge/Organizer review, disputes, payouts
+    profile.py           /profile /history /matches /leaderboard /rules
+    store_cog.py         /store /redeem + order buttons
+    admin.py             /admin …
+    setup_cog.py         /setup …
+    tasks.py             background jobs (expiry, reminders, restock, backups, cleanup)
+    help_cog.py          /help
+tools/
+  view_db.py             read-only database viewer
+  make_demo_db.py        builds a demo database
+```
+
+---
+
+## 16. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| Slash commands don't show | Wait a minute and restart Discord (Ctrl+R). Check that the invite used the `applications.commands` scope |
+| "The application did not respond" | The bot is offline or two copies are running. Check the console, and run only one copy |
+| No match ticket is created | Give the bot **Manage Channels** and **Manage Roles** in the ticket category. Matches still work in the Arena channel |
+| "Please use this command in #players-chat" | Players Chat is set, so player commands only work there. Unset it with `/setup clear-channel` |
+| `/close` says to set Transcripts | `/setup channels transcripts:#transcripts` |
+| `/close` says the match isn't finished | Approve the result first, or `/admin void` it |
+| Rank roles aren't given | Move the bot's role **above** the rank roles |
+| `/admin` is missing for Organizers | Server Settings → Integrations → Topgun Arena → `/admin` → allow the Organizer role |
+| `/register` always asks to type details | Check `GEMINI_API_KEY` in `.env` and restart. The console shows Gemini errors |
+| Emojis show as plain unicode | See section 14. The console lists the missing emoji IDs |
+| A transcript has no images | The images were too large together, so the bot dropped them to fit Discord's upload limit. Screenshots are always tried first |
+| Accept fails with "needs X WC" | One player doesn't have enough coins for the bet any more. The challenge stays open until it expires |
