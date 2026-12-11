@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS players (
     reg_message_id  INTEGER,
     reviewed_by     INTEGER,
     reg_source      TEXT,            -- JSON: what the AI read and which fields the player edited/typed
+    pending_update  TEXT,            -- JSON: /update-profile waiting for staff
     created_at      INTEGER NOT NULL,
     PRIMARY KEY (guild_id, user_id)
 );
@@ -85,6 +86,7 @@ CREATE TABLE IF NOT EXISTS matches (
     rules               TEXT,
     bet                 INTEGER NOT NULL DEFAULT 0,   -- War Coins each player stakes
     bet_held            INTEGER NOT NULL DEFAULT 0,   -- 1 while both stakes are held by the bot
+    open_call           INTEGER NOT NULL DEFAULT 0,   -- 1 = open challenge: anyone allowed can accept (opponent_id 0 until then)
     -- private match room
     room_channel_id     INTEGER,
     closed_at           INTEGER,
@@ -184,6 +186,8 @@ _ADDED_COLUMNS = [
     ("matches", "closed_by", "INTEGER"),
     ("matches", "transcript_channel_id", "INTEGER"),
     ("matches", "transcript_message_id", "INTEGER"),
+    ("matches", "open_call", "INTEGER NOT NULL DEFAULT 0"),
+    ("players", "pending_update", "TEXT"),
 ]
 
 

@@ -6,6 +6,10 @@ Flow:
                         ->  private preview: [Confirm] [Edit] [Cancel]
                             (or [Enter details] if it couldn't be read)
                         ->  Confirm posts the card in Staff Chat with the screenshot
+
+/update-profile works the same way for registered players (new name, clan, title or likes):
+staff see old -> new and approve. Rank, coins and stats never change; the Player ID can't be
+changed by the player (staff use /admin edit-player).
 """
 import io
 import json
@@ -31,6 +35,8 @@ AI_READS_PER_HOUR = 3
 FIELDS = ("player_id", "player_name", "title", "likes")
 FIELD_LABEL = {"player_id": "Player ID", "player_name": "In-game name", "title": "Title", "likes": "Likes"}
 SOURCE_ICON = {"ai": "🤖", "edited": "✏️", "typed": "⌨️"}
+UPDATE_FIELDS = ("player_name", "clan_tag", "title", "likes")
+UPDATE_LABEL = {"player_name": "In-game name", "clan_tag": "Clan tag", "title": "Title", "likes": "Likes"}
 
 
 # ---------------------------------------------------------------- drafts (in memory until confirmed)
@@ -46,16 +52,29 @@ class Draft:
     ai: dict | None = None                       # exactly what Gemini read
     note: str | None = None                      # why we're in manual mode, if we are
     created: float = field(default_factory=time.time)
+    update: bool = False                         # /update-profile instead of /register
+    old: dict | None = None                      # the current profile (update only)
 
     @property
     def complete(self) -> bool:
         v = self.values
         return bool(v["player_id"] and v["player_name"] and v["likes"] is not None)
 
+    @property
+    def command(self) -> str:
+        return "/update-profile" if self.update else "/register"
+
+    def changes(self) -> dict:
+        """update: field -> (old, new) for every value that's different."""
+        if not self.old:
+            return {}
+        return {k: (self.old[k], self.values[k]) for k in UPDATE_FIELDS
+                if (self.old[k] or None) != (self.values[k] or None)}
+
     def warnings(self) -> list[str]:
         out = []
         pid = self.values["player_id"]
-        if pid and not reader.PLAYER_ID_RE.match(pid):
+        if pid and not self.update and not reader.PLAYER_ID_RE.match(pid):
             out.append("Player ID isn't the usual 16 characters (0-9, A-F). Please double-check it.")
         if self.ai and self.ai.get("title_raw") and self.values["title"] == "No title" \
                 and self.source.get("title") == "ai":
@@ -83,7 +102,40 @@ def _get_draft(interaction: discord.Interaction, draft: Draft) -> Draft | None:
 
 
 # ---------------------------------------------------------------- embeds
+def _shown(key: str, value) -> str:
+    if value in ("", None):
+        return "—"
+    return f"{value:,}" if key == "likes" else str(value)
+
+
+def update_preview_embed(d: Draft) -> discord.Embed:
+    changes = d.changes()
+    if changes:
+        embed = discord.Embed(title=f"{E('stats')} Check your new details", color=config.COLOR_INFO,
+                              description="Press **Confirm** to send the change to staff, or **Edit** to fix anything.")
+    else:
+        embed = discord.Embed(title=f"{E('stats')} Nothing has changed yet", color=config.COLOR_WARN,
+                              description="These are the details you're registered with. "
+                                          "Press **Edit** and type what changed.")
+    if d.note:
+        embed.description = f"{d.note}\n{embed.description}"
+    embed.add_field(name="Player ID", value=f"`{d.values['player_id']}` (can't be changed here)", inline=False)
+    for key in UPDATE_FIELDS:
+        new = d.values[key]
+        icon = SOURCE_ICON.get(d.source.get(key), "")
+        if key in changes:
+            value = f"{_shown(key, changes[key][0])} → **{_shown(key, new)}** {icon}".strip()
+        else:
+            value = f"{_shown(key, new)} (no change)"
+        embed.add_field(name=UPDATE_LABEL[key], value=value, inline=True)
+    embed.add_field(name="Stays the same", value="Your rank, War Coins, record and history.", inline=False)
+    embed.set_footer(text=f"{config.BOT_NAME} · 🤖 read from screenshot · ✏️ edited by you · expires in {DRAFT_MINUTES} min")
+    return embed
+
+
 def preview_embed(d: Draft) -> discord.Embed:
+    if d.update:
+        return update_preview_embed(d)
     v = d.values
     if d.complete:
         embed = discord.Embed(title=f"{E('stats')} Check your details", color=config.COLOR_INFO,
@@ -169,8 +221,9 @@ class DetailsModal(discord.ui.Modal):
         super().__init__(title="Your in-game details", timeout=DRAFT_MINUTES * 60)
         self.draft = draft
         v = draft.values
-        self.player_id = discord.ui.TextInput(label="Player ID (16 characters)", min_length=4, max_length=24,
-                                              default=v["player_id"] or None, placeholder="e.g. 6C9605AD8B47DD79")
+        self.player_id = None if draft.update else discord.ui.TextInput(
+            label="Player ID (16 characters)", min_length=4, max_length=24,
+            default=v["player_id"] or None, placeholder="e.g. 6C9605AD8B47DD79")
         self.player_name = discord.ui.TextInput(label="In-game name (without [clan tag])", max_length=40,
                                                 default=v["player_name"] or None)
         self.title_in = discord.ui.TextInput(label="Title: Legend, Hero or No title", max_length=20,
@@ -179,12 +232,13 @@ class DetailsModal(discord.ui.Modal):
                                           default=str(v["likes"]) if v["likes"] is not None else None,
                                           placeholder="e.g. 393")
         for item in (self.player_id, self.player_name, self.title_in, self.likes):
-            self.add_item(item)
+            if item is not None:
+                self.add_item(item)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         d = _get_draft(interaction, self.draft)
         if d is None:
-            await utils.say(interaction, "This registration screen expired. Run `/register` again.", "error")
+            await utils.say(interaction, f"This screen expired. Run `{self.draft.command}` again.", "error")
             return
         likes = _parse_likes(self.likes.value)
         if likes is None:
@@ -194,7 +248,7 @@ class DetailsModal(discord.ui.Modal):
         if title == "No title" and self.title_in.value.strip().lower() not in ("", "no title", "none", "no"):
             await utils.say(interaction, "Title must be **Legend**, **Hero** or **No title**.", "error")
             return
-        new = {"player_id": reader.clean_player_id(self.player_id.value),
+        new = {"player_id": reader.clean_player_id(self.player_id.value) if self.player_id else d.values["player_id"],
                "player_name": self.player_name.value.strip().strip("[]").strip(),
                "title": title, "likes": likes}
         for key, value in new.items():
@@ -223,7 +277,9 @@ class PreviewView(discord.ui.View):
     def __init__(self, draft: Draft):
         super().__init__(timeout=DRAFT_MINUTES * 60)
         self.draft = draft
-        if draft.complete:
+        if draft.update and not draft.changes():
+            self.add_item(self._button("Edit", discord.ButtonStyle.primary, "✏️", self.edit))
+        elif draft.complete:
             self.add_item(self._button("Confirm", discord.ButtonStyle.success, E("accept"), self.confirm))
             self.add_item(self._button("Edit", discord.ButtonStyle.secondary, "✏️", self.edit))
         else:
@@ -238,11 +294,11 @@ class PreviewView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.draft.user_id:
-            await utils.say(interaction, "This isn't your registration.", "error")
+            await utils.say(interaction, "This isn't yours.", "error")
             return False
         if _get_draft(interaction, self.draft) is None:
             await interaction.response.edit_message(
-                embed=utils.notice("This registration screen expired. Run `/register` again.", "error"), view=None)
+                embed=utils.notice(f"This screen expired. Run `{self.draft.command}` again.", "error"), view=None)
             return False
         return True
 
@@ -251,10 +307,15 @@ class PreviewView(discord.ui.View):
 
     async def cancel(self, interaction: discord.Interaction):
         DRAFTS.pop((self.draft.guild_id, self.draft.user_id), None)
-        await interaction.response.edit_message(embed=utils.notice("Registration cancelled.", "warn"), view=None)
+        await interaction.response.edit_message(
+            embed=utils.notice("Profile update cancelled." if self.draft.update else "Registration cancelled.", "warn"),
+            view=None)
 
     async def confirm(self, interaction: discord.Interaction):
-        await submit(interaction, self.draft)
+        if self.draft.update:
+            await submit_update(interaction, self.draft)
+        else:
+            await submit(interaction, self.draft)
 
 
 # ---------------------------------------------------------------- the command
@@ -276,41 +337,103 @@ class Register(commands.Cog):
         if utils.guild_channel(guild, "ch_staff") is None:
             await utils.say(interaction, "The arena isn't set up yet. Ask an admin to run `/setup channels`.", "error")
             return
-        if not (screenshot.content_type or "").startswith("image/"):
-            await utils.say(interaction, "The screenshot must be an image (PNG/JPG).", "error")
-            return
-        if screenshot.size > guild.filesize_limit:
-            await utils.say(interaction, "That image is too large. Send a smaller screenshot.", "error")
+        if err := _image_error(guild, screenshot):
+            await utils.say(interaction, err, "error")
             return
 
         await interaction.response.defer(thinking=True)
-        image = await screenshot.read()
-        mime = (screenshot.content_type or "image/png").split(";")[0].strip()
-        d = Draft(guild_id=guild.id, user_id=interaction.user.id, image=image,
+        d = Draft(guild_id=guild.id, user_id=interaction.user.id, image=b"",
                   filename=f"profile_{interaction.user.id}.{_ext(screenshot.filename)}")
-
-        if not reader.enabled():
-            d.note = "Automatic reading isn't turned on."
-        elif not _ai_allowed(interaction.user.id):
-            d.note = f"You've used automatic reading {AI_READS_PER_HOUR} times this hour."
-        else:
-            AI_USAGE.setdefault(interaction.user.id, []).append(time.time())
-            read = await reader.read_profile(image, mime)
-            if read is None:
-                d.note = (f"{E('dispute')} I couldn't read that screenshot. Make sure it's your **profile screen** "
-                          "with the Player ID and likes visible, or type the details.")
-            else:
-                d.ai = read.as_dict()
-                d.values.update(player_id=read.player_id, player_name=read.player_name, clan_tag=read.clan_tag,
-                                title=read.title, likes=read.likes)
-                for key in FIELDS:
-                    if d.values[key] not in ("", None):
-                        d.source[key] = "ai"
-                if not d.complete:
-                    d.note = "I could only read part of your screenshot."
-
+        await _read_screenshot(d, screenshot)
         DRAFTS[(guild.id, interaction.user.id)] = d
         await interaction.followup.send(embed=preview_embed(d), view=PreviewView(d))
+
+    @app_commands.command(name="update-profile",
+                          description="Changed your in-game name, clan, title or likes? Send a new profile screenshot")
+    @app_commands.guild_only()
+    @app_commands.describe(screenshot="Screenshot of your profile screen as it is now")
+    async def update_profile(self, interaction: discord.Interaction, screenshot: discord.Attachment):
+        guild = interaction.guild
+        if err := utils.wrong_channel(interaction, "ch_registration") or utils.verification_error(interaction.user, guild.id):
+            await utils.say(interaction, err, "error")
+            return
+        if err := _update_blocked(guild.id, interaction.user.id):
+            await utils.say(interaction, err[0], err[1])
+            return
+        if utils.guild_channel(guild, "ch_staff") is None:
+            await utils.say(interaction, "The arena isn't set up yet. Ask an admin to run `/setup channels`.", "error")
+            return
+        if err := _image_error(guild, screenshot):
+            await utils.say(interaction, err, "error")
+            return
+
+        await interaction.response.defer(thinking=True)
+        p = db.get_player(guild.id, interaction.user.id)
+        old = {"player_id": p["ingame_id"] or "", "player_name": p["ingame_name"] or "", "clan_tag": p["clan_tag"] or "",
+               "title": p["title"] or "No title", "likes": p["likes"] or 0}
+        d = Draft(guild_id=guild.id, user_id=interaction.user.id, image=b"", update=True, old=old,
+                  values=dict(old), filename=f"profile_{interaction.user.id}.{_ext(screenshot.filename)}")
+        await _read_screenshot(d, screenshot)
+        read_id = (d.ai or {}).get("player_id") or ""
+        if read_id and old["player_id"] and read_id.upper() != old["player_id"].upper():
+            await interaction.followup.send(embed=utils.notice(
+                f"This screenshot shows Player ID `{read_id}`, but you're registered with `{old['player_id']}`.\n"
+                "Send a screenshot of **your own** profile. If you really moved to a new game account, ask staff: "
+                "they can change it with `/admin edit-player`.", "error", title="Different Player ID"))
+            return
+        d.values["player_id"] = old["player_id"]  # the player can never change it here
+        d.source.pop("player_id", None)
+        for key in UPDATE_FIELDS:  # a blank read keeps what's already on the profile
+            if d.values.get(key) in ("", None):
+                d.values[key] = old[key]
+                d.source.pop(key, None)
+        DRAFTS[(guild.id, interaction.user.id)] = d
+        await interaction.followup.send(embed=preview_embed(d), view=PreviewView(d))
+
+
+async def _read_screenshot(d: Draft, screenshot: discord.Attachment) -> None:
+    """Fill the draft from the screenshot with Gemini (or explain why it's manual)."""
+    d.image = await screenshot.read()
+    mime = (screenshot.content_type or "image/png").split(";")[0].strip()
+    if not reader.enabled():
+        d.note = "Automatic reading isn't turned on."
+    elif not _ai_allowed(d.user_id):
+        d.note = f"You've used automatic reading {AI_READS_PER_HOUR} times this hour."
+    else:
+        AI_USAGE.setdefault(d.user_id, []).append(time.time())
+        read = await reader.read_profile(d.image, mime)
+        if read is None:
+            d.note = (f"{E('dispute')} I couldn't read that screenshot. Make sure it's your **profile screen** "
+                      "with the Player ID and likes visible, or type the details.")
+        else:
+            d.ai = read.as_dict()
+            found = dict(player_id=read.player_id, player_name=read.player_name, clan_tag=read.clan_tag,
+                         title=read.title, likes=read.likes)
+            if d.update:  # keep current values for anything the screenshot didn't show
+                found = {k: v for k, v in found.items() if v not in ("", None)}
+            d.values.update(found)
+            for key in FIELDS + ("clan_tag",):
+                if key in found and found[key] not in ("", None):
+                    d.source[key] = "ai"
+            if not d.complete:
+                d.note = "I could only read part of your screenshot."
+
+
+def _image_error(guild: discord.Guild, screenshot: discord.Attachment) -> str | None:
+    if not (screenshot.content_type or "").startswith("image/"):
+        return "The screenshot must be an image (PNG/JPG)."
+    if screenshot.size > guild.filesize_limit:
+        return "That image is too large. Send a smaller screenshot."
+    return None
+
+
+def _update_blocked(guild_id: int, user_id: int) -> tuple[str, str] | None:
+    p = db.get_player(guild_id, user_id)
+    if p is None or p["status"] != "active":
+        return "You're not registered yet. Use `/register` first.", "error"
+    if p["pending_update"]:
+        return f"{E('pending')} Your last profile update is still waiting for staff.", "wait"
+    return None
 
 
 def _already_registered(guild_id: int, user_id: int) -> tuple[str, str] | None:
@@ -406,7 +529,9 @@ async def approve_registration(interaction: discord.Interaction, user_id: int):
         title=f"{E('arena_logo')} Welcome to {config.BOT_NAME}!",
         color=config.COLOR_OK,
         description=(f"You've been placed in **{rank_label(p['rank'])}** in **{guild.name}**.\n\n"
-                     f"• `/challenge @player` to start a 1v1 (same rank or higher)\n"
+                     f"• `/challenge` to start a 1v1 (same rank or higher), or leave `opponent` "
+                     f"empty so anyone your rank or lower can accept\n"
+                     f"• `/update-profile` if your in-game name, title or likes change\n"
                      f"• `/profile` for your stats · `/store` to spend War Coins\n"
                      f"• `/rules` for the full rules"),
     ))
@@ -444,6 +569,151 @@ async def reject_registration(interaction: discord.Interaction, user_id: int):
         await utils.log_event(guild, f"📝 Registration rejected: <@{user_id}> by {modal_inter.user.mention}: {reason}")
 
     await interaction.response.send_modal(ReasonModal("Reject registration", "Reason (sent to the player)", done))
+
+
+# ---------------------------------------------------------------- /update-profile: send to staff + review
+COLUMN = {"player_name": "ingame_name", "clan_tag": "clan_tag", "title": "title", "likes": "likes"}
+
+
+def update_card(member_id: int, info: dict, state: str, staff_id: int | None = None,
+                reason: str | None = None) -> discord.Embed:
+    color = {"pending": config.COLOR_WARN, "approved": config.COLOR_OK, "rejected": config.COLOR_BAD}[state]
+    embed = discord.Embed(title="✏️ Profile Update", color=color)
+    embed.add_field(name="Player", value=f"<@{member_id}>", inline=True)
+    embed.add_field(name="Player ID", value=f"`{info['player_id'] or '—'}`", inline=True)
+    embed.add_field(name="Rank", value=rank_label(info["rank"]), inline=True)
+    lines = []
+    for key in UPDATE_FIELDS:
+        old, new = info["old"].get(key), info["new"].get(key)
+        if (old or None) != (new or None):
+            icon = SOURCE_ICON.get(info.get("source", {}).get(key), "")
+            lines.append(f"**{UPDATE_LABEL[key]}:** {_shown(key, old)} → **{_shown(key, new)}** {icon}".rstrip())
+    embed.add_field(name="Changes", value="\n".join(lines) or "—", inline=False)
+    if state == "pending":
+        suggested = suggested_rank(info["guild_id"], info["new"]["title"], info["new"]["likes"] or 0)
+        hint = (f"\n{E('rank_up')} The new title/likes would place a new player at **{rank_label(suggested)}**. "
+                "Rank isn't changed by this: use `/admin setrank` if you want to." if suggested > info["rank"] else "")
+        embed.description = (f"{E('pending')} Check the screenshot matches the new details. "
+                             f"Rank, coins and stats don't change.{hint}")
+    elif state == "approved":
+        embed.description = f"{E('accept')} Approved by <@{staff_id}>"
+    else:
+        embed.description = f"{E('decline')} Rejected by <@{staff_id}>" + (f"\nReason: {reason}" if reason else "")
+    embed.set_footer(text=f"{config.BOT_NAME} · 🤖 read from screenshot · ✏️ edited by the player · "
+                          "staff can fix details with /admin edit-player")
+    return embed
+
+
+async def submit_update(interaction: discord.Interaction, d: Draft) -> None:
+    """Confirm pressed on /update-profile: save the request and post it for staff."""
+    guild = interaction.guild or interaction.client.get_guild(d.guild_id)
+    if err := _update_blocked(d.guild_id, d.user_id):
+        await interaction.response.edit_message(embed=utils.notice(err[0], err[1]), view=None)
+        return
+    changes = d.changes()
+    if not changes:
+        await interaction.response.edit_message(embed=update_preview_embed(d), view=PreviewView(d))
+        return
+    staff = utils.guild_channel(guild, "ch_staff") if guild else None
+    if staff is None:
+        await interaction.response.edit_message(embed=utils.notice(
+            "The staff channel isn't set. Please tell an admin.", "error"), view=None)
+        return
+    await interaction.response.edit_message(embed=utils.notice(f"{E('pending')} Sending to staff…", "wait"), view=None)
+    p = db.get_player(d.guild_id, d.user_id)
+    info = {"guild_id": d.guild_id, "player_id": p["ingame_id"], "rank": p["rank"],
+            "old": {k: d.old[k] for k in UPDATE_FIELDS}, "new": {k: d.values[k] for k in UPDATE_FIELDS},
+            "source": {k: v for k, v in d.source.items() if k in UPDATE_FIELDS}, "ai": d.ai}
+    view = make_view(
+        btn("upd_ok", d.user_id, "Approve update", discord.ButtonStyle.success, E("accept")),
+        btn("upd_no", d.user_id, "Reject", discord.ButtonStyle.danger, E("decline")),
+    )
+    try:
+        msg = await staff.send(embed=update_card(d.user_id, info, "pending"),
+                               file=discord.File(io.BytesIO(d.image), filename=d.filename), view=view)
+    except discord.HTTPException:
+        await interaction.edit_original_response(embed=utils.notice(
+            "I couldn't post to the staff channel. Please tell an admin.", "error"))
+        return
+    info.update(channel_id=staff.id, message_id=msg.id)
+    db.run("UPDATE players SET pending_update=? WHERE guild_id=? AND user_id=?",
+           (json.dumps(info), d.guild_id, d.user_id))
+    DRAFTS.pop((d.guild_id, d.user_id), None)
+    summary = "\n".join(f"**{UPDATE_LABEL[k]}:** {_shown(k, o)} → **{_shown(k, n)}**" for k, (o, n) in changes.items())
+    await interaction.edit_original_response(embed=utils.notice(
+        f"{summary}\n\nStaff will check your screenshot. You'll get a DM when it's done.",
+        "ok", title=f"{E('accept')} Update sent!"))
+    await utils.log_event(guild, f"✏️ Profile update submitted: <@{d.user_id}> · "
+                                 + "; ".join(f"{UPDATE_LABEL[k]} → {_shown(k, n)}" for k, (o, n) in changes.items()))
+
+
+def _pending_update(guild_id: int, user_id: int) -> tuple[str, dict] | None:
+    p = db.get_player(guild_id, user_id)
+    if p is None or not p["pending_update"]:
+        return None
+    try:
+        return p["pending_update"], json.loads(p["pending_update"])
+    except (TypeError, ValueError):
+        return None
+
+
+@handler("upd_ok")
+async def approve_update(interaction: discord.Interaction, user_id: int):
+    guild = interaction.guild
+    if guild is None or not utils.is_staff(interaction.user, guild.id):
+        await utils.say(interaction, "Only Judges or Organizers can review profile updates.", "error")
+        return
+    if interaction.user.id == user_id and not utils.is_admin(interaction.user):
+        await utils.say(interaction, "You can't approve your own update.", "error")
+        return
+    pending = _pending_update(guild.id, user_id)
+    if pending is None:
+        await utils.say(interaction, "This update was already handled.", "error")
+        return
+    raw, info = pending
+    new = info["new"]
+    cur = db.run(
+        "UPDATE players SET ingame_name=?, clan_tag=?, title=?, likes=?, pending_update=NULL "
+        "WHERE guild_id=? AND user_id=? AND pending_update=?",
+        (new["player_name"] or None, new["clan_tag"] or None, new["title"] or "No title", int(new["likes"] or 0),
+         guild.id, user_id, raw))
+    if cur.rowcount == 0:
+        await utils.say(interaction, "This update was already handled.", "error")
+        return
+    await interaction.response.edit_message(embed=update_card(user_id, info, "approved", interaction.user.id), view=None)
+    await utils.safe_dm(interaction.client, user_id, embed=utils.notice(
+        f"Your {config.BOT_NAME} profile in **{guild.name}** is updated. Check it with `/profile`.",
+        "ok", title=f"{E('accept')} Profile updated"))
+    await utils.log_event(guild, f"✏️ Profile update approved: <@{user_id}> by {interaction.user.mention}")
+
+
+@handler("upd_no")
+async def reject_update(interaction: discord.Interaction, user_id: int):
+    guild = interaction.guild
+    if guild is None or not utils.is_staff(interaction.user, guild.id):
+        await utils.say(interaction, "Only Judges or Organizers can review profile updates.", "error")
+        return
+
+    async def done(modal_inter: discord.Interaction, reason: str):
+        pending = _pending_update(guild.id, user_id)
+        if pending is None:
+            await utils.say(modal_inter, "This update was already handled.", "error")
+            return
+        raw, info = pending
+        cur = db.run("UPDATE players SET pending_update=NULL WHERE guild_id=? AND user_id=? AND pending_update=?",
+                     (guild.id, user_id, raw))
+        if cur.rowcount == 0:
+            await utils.say(modal_inter, "This update was already handled.", "error")
+            return
+        await modal_inter.response.edit_message(
+            embed=update_card(user_id, info, "rejected", modal_inter.user.id, reason), view=None)
+        await utils.safe_dm(interaction.client, user_id, embed=utils.notice(
+            f"Your profile update in **{guild.name}** wasn't approved.\nReason: {reason}\n\n"
+            "Your profile stays as it was. Fix it and run `/update-profile` again.",
+            "error", title=f"{E('decline')} Profile update not approved"))
+        await utils.log_event(guild, f"✏️ Profile update rejected: <@{user_id}> by {modal_inter.user.mention}: {reason}")
+
+    await interaction.response.send_modal(ReasonModal("Reject profile update", "Reason (sent to the player)", done))
 
 
 async def setup(bot: commands.Bot):

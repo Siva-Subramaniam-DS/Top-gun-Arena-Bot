@@ -6,10 +6,11 @@ from discord.ext import commands
 from .. import config, db, utils
 from ..emojis import E, rank_label
 from ..services import leaderboard, store
+from ..services.players import sync_rank_role
 
 
 ROLE_NAMES = {"role_judge": "Judge", "role_org": "Organizer", "role_owner": "Server Owner",
-              "role_verified": "Verified", "role_unverified": "Unverified"}
+              "role_verified": "Verified", "role_unverified": "Unverified", "role_player": "Player"}
 
 
 @app_commands.guild_only()
@@ -26,17 +27,24 @@ class Setup(commands.GroupCog, group_name="setup", group_description="Configure 
         server_owner="Full powers: can do every step",
         verified="Players must have this role to play",
         unverified="Players with this role can't play",
+        player="Given to every approved player automatically (e.g. Arena Warrior)",
     )
     async def roles(self, interaction: discord.Interaction, judge: discord.Role | None = None,
                     organizer: discord.Role | None = None, server_owner: discord.Role | None = None,
-                    verified: discord.Role | None = None, unverified: discord.Role | None = None):
+                    verified: discord.Role | None = None, unverified: discord.Role | None = None,
+                    player: discord.Role | None = None):
         changed = []
         for key, role in (("role_judge", judge), ("role_org", organizer), ("role_owner", server_owner),
-                          ("role_verified", verified), ("role_unverified", unverified)):
+                          ("role_verified", verified), ("role_unverified", unverified), ("role_player", player)):
             if role is not None:
                 db.set_setting(interaction.guild_id, key, role.id)
                 changed.append(f"{ROLE_NAMES[key]}: {role.mention}")
-        await utils.say(interaction, "Updated:\n" + "\n".join(changed) if changed else "Nothing changed. Pick at least one role.", "ok" if changed else "warn")
+        msg = "Updated:\n" + "\n".join(changed) if changed else "Nothing changed. Pick at least one role."
+        if player is not None:
+            if player >= interaction.guild.me.top_role:
+                msg += f"\n\n{E('dispute')} My role must be **above** {player.mention} or I can't give it."
+            msg += "\nRun `/setup sync-roles` to give it to players who are already registered."
+        await utils.say(interaction, msg, "ok" if changed else "warn")
 
     @app_commands.command(name="rank-roles", description="Set the Discord role for each arena rank")
     async def rank_roles(self, interaction: discord.Interaction, immortal: discord.Role | None = None,
@@ -58,7 +66,41 @@ class Setup(commands.GroupCog, group_name="setup", group_description="Configure 
         if warn:
             msg += (f"\n\n{E('dispute')} My role must be **above** these roles or I can't assign them: "
                     + ", ".join(warn))
+        if changed:
+            msg += "\nRun `/setup sync-roles` to update players who are already registered."
         await utils.say(interaction, msg, "ok" if changed and not warn else "warn")
+
+    @app_commands.command(name="sync-roles", description="Give every registered player their rank role and player role now")
+    async def sync_roles(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        keys = list(config.RANK_ROLE_KEYS.values()) + ["role_player"]
+        roles = [r for r in (guild.get_role(db.get_id(guild.id, k) or 0) for k in keys) if r is not None]
+        if not roles:
+            await utils.say(interaction, "No rank roles or player role are set. Use `/setup rank-roles` and "
+                                         "`/setup roles player:` first.", "error")
+            return
+        me = guild.me
+        if not me.guild_permissions.manage_roles:
+            await utils.say(interaction, "I need the **Manage Roles** permission.", "error")
+            return
+        too_high = [r.mention for r in roles if r >= me.top_role]
+        if too_high:
+            await utils.say(interaction, f"{E('dispute')} Move my role **above** these roles first "
+                                         f"(Server Settings → Roles): " + ", ".join(too_high), "error")
+            return
+        await interaction.response.defer(thinking=True)
+        rows = db.all_("SELECT user_id, rank FROM players WHERE guild_id=? AND status='active'", (guild.id,))
+        counts = {"ok": 0, "missing": 0, "failed": 0}
+        for r in rows:
+            counts[await sync_rank_role(guild, r["user_id"], r["rank"])] += 1
+        lines = [f"{E('accept')} **{counts['ok']}** player(s) checked and updated"]
+        if counts["missing"]:
+            lines.append(f"➖ {counts['missing']} not in the server any more (skipped)")
+        if counts["failed"]:
+            lines.append(f"{E('dispute')} {counts['failed']} failed: check my role position and **Manage Roles**")
+        lines.append("\nRoles: " + ", ".join(r.mention for r in roles))
+        await utils.say(interaction, "\n".join(lines), "ok" if not counts["failed"] else "warn", title="Roles synced")
+        await utils.log_event(guild, f"🎭 {interaction.user.mention} synced arena roles for {len(rows)} players")
 
     @app_commands.command(name="channels", description="Set the arena channels (pick any, run again to change)")
     @app_commands.describe(
@@ -154,7 +196,7 @@ class Setup(commands.GroupCog, group_name="setup", group_description="Configure 
 
         store.restock_if_new_month(gid)
         embed = discord.Embed(title=f"{E('arena_logo')} {config.BOT_NAME} · Setup", color=config.COLOR_MAIN)
-        embed.add_field(name="Staff & verification roles", inline=False,
+        embed.add_field(name="Staff, verification & player roles", inline=False,
                         value="\n".join(f"{ROLE_NAMES[k]}: {role(k)}" for k in config.ROLE_KEYS))
         embed.add_field(name="Rank roles", inline=False, value="\n".join(
             f"{rank_label(t)}: {role(config.RANK_ROLE_KEYS[t])}" for t in sorted(config.RANKS, reverse=True)))

@@ -60,8 +60,9 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"**Getting started**\n"
             f"**1.** {c('register')} with a screenshot of your in-game profile in "
             f"{_chan(guild, 'ch_registration', 'the Registration channel')}. Staff approve you.\n"
-            f"**2.** {c('challenge')} a player of your rank or higher in {arena}.\n"
-            f"**3.** When they accept, a private **match ticket** channel opens for the two of you.\n"
+            f"**2.** {c('challenge')} a player of your rank or higher in {arena}, or post an **open challenge** "
+            f"that anyone your rank or lower can accept.\n"
+            f"**3.** When it's accepted, a private **match ticket** channel opens for the two of you.\n"
             f"**4.** Play. The **winner** uses {c('result')} in the ticket with 1–5 screenshots.\n"
             f"**5.** A Judge and an Organizer check it. You get **{s('wc_per_win'):,} WC** per win.\n\n"
             "You need the **verified** role to play.\n"
@@ -90,20 +91,29 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"• One game account (Player ID) can only be registered **once**.\n"
             f"• You need the **verified** role.\n"
             f"• The bot reads up to 3 screenshots per player per hour. After that, type your details.\n"
-            f"• Each screen expires after 15 minutes. Just run {c('register')} again."
+            f"• Each screen expires after 15 minutes. Just run {c('register')} again.\n\n"
+            f"**Changed your in-game name, clan, title or likes?**\n"
+            f"{c('update-profile')} `screenshot:` with your profile as it is now. You see **old → new**, press "
+            f"**Confirm**, and staff approve it. Your rank, War Coins, record and history stay the same. "
+            f"No need to register again. Your **Player ID** can't be changed this way: ask staff."
         )
 
     elif topic == "challenge":
+        expiry = (f"A challenge waits **{s('challenge_expiry_minutes')} min** for an answer."
+                  if s("challenge_expiry_minutes") else "Challenges **don't expire**.")
         embed.description = (
-            f"**{c('challenge')}** in {arena}. The opponent gets **Accept / Decline** in their DMs "
+            f"**{c('challenge')}** in {arena}, two ways:\n"
+            f"{E('challenge')} **Direct:** pick an `opponent`. They get **Accept / Decline** in their DMs "
             f"(or on the card, if their DMs are closed).\n"
-            f"The challenge expires after **{s('challenge_expiry_minutes')} min**. You can cancel it until it's accepted."
+            f"📢 **Open:** leave `opponent` empty. The card is posted in {arena} and pings the rank roles that can "
+            f"take it. **Anyone your rank or lower** can press **Accept**; the first one gets the match.\n\n"
+            f"{expiry} Cancel yours any time before it's accepted."
         )
         embed.add_field(name="Required", inline=False, value=(
-            "`opponent` the player you want to fight\n"
             f"`tier` {' / '.join(config.TIERS)}\n"
             f"`class` {', '.join(config.SHIP_CLASSES)}"))
         embed.add_field(name="Optional", inline=False, value=(
+            "`opponent` the player you want to fight (empty = open challenge)\n"
             "`ship` ship category allowed\n"
             "`equipment` equipment category allowed\n"
             f"`map` one of {len(config.MAPS)} maps, or **Random** (the bot picks)\n"
@@ -117,9 +127,12 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"Equipment: {_upto(config.EQUIPMENT_CATEGORIES)}\n"
             "Example: `ship: +Ranked` = Dollars, Gold, Battle Pass and Ranked ships."))
         embed.add_field(name="Who you can challenge", inline=False, value=(
-            f"{E('rank_up')} **Challenge up, never down:** only your rank or higher.\n"
-            f"{E('pending')} **One match at a time:** nobody can send or get a challenge while they have one "
-            "waiting to be accepted or being played. Results waiting for staff don't count.\n"
+            f"{E('rank_up')} **Challenge up, never down:** only your rank or higher. An open challenge from a "
+            f"{rank_label(config.VETERAN)} can be taken by Veteran, Amateur or Newbie players.\n"
+            f"{E('pending')} **One match at a time:** you can't send or accept a challenge while you're playing one. "
+            "Results waiting for staff don't count.\n"
+            f"{E('pending')} **One waiting challenge at a time.** When you join a match, your waiting challenge "
+            "is withdrawn automatically.\n"
             + (f"Max **{s('pair_daily_limit')}** matches against the same player per 24h." if s("pair_daily_limit") else "")))
 
     elif topic == "results":
@@ -185,7 +198,9 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
         embed.description = (
             f"**Registrations** (Judge or Organizer) in {_chan(guild, 'ch_staff', 'Staff Chat')}\n"
             f"Check the screenshot matches the details. 🤖 means read by the bot, ✏️ means changed by the player. "
-            f"Press **Approve** or **Reject** (with a reason).\n\n"
+            f"Press **Approve** or **Reject** (with a reason).\n"
+            f"**Profile updates** ({c('update-profile')}) show **old → new** with the new screenshot. Approving "
+            f"changes only name, clan, title and likes: never rank or coins.\n\n"
             f"**Results** in {_chan(guild, 'ch_review', 'Result Review')}\n"
             f"{E('judge')} **Judge (stage 1):** Confirm Winner · Other Player Won · Reject\n"
             f"{E('accept')} **Organizer (stage 2):** Final Approve · Reject\n"
@@ -208,6 +223,7 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"{c('admin ban')} / {c('admin unban')} `player`: block or allow a player\n"
             f"{c('admin void')} `match reason`: cancel an unfinished match (no coins, bets refunded)\n"
             f"{c('admin unregister')} `player`: remove a player (they can register again)\n"
+            f"{c('admin edit-player')} `player`: fix name, clan, title, likes or Player ID (rank and coins stay)\n"
             f"{c('admin restock')}: refill the store to the monthly amounts\n"
             f"{c('admin stock')} `item amount`: set how many are left this month\n"
             f"{c('admin config')} `setting value`: change a setting (below)\n"
@@ -219,8 +235,10 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
     elif topic == "setup":
         embed.description = (
             f"For server admins (**Manage Server**).\n\n"
-            f"{c('setup roles')}: Judge, Organizer, Server Owner, verified and unverified roles\n"
+            f"{c('setup roles')}: Judge, Organizer, Server Owner, verified, unverified and the **player** role "
+            f"(given to every approved player, e.g. Arena Warrior)\n"
             f"{c('setup rank-roles')}: a Discord role per rank (the bot's role must be **above** them)\n"
+            f"{c('setup sync-roles')}: give every registered player their rank role and player role now\n"
             f"{c('setup channels')}: pick the arena channels, **players_chat** and the **ticket_category**\n"
             f"{c('setup clear-channel')}: unset one channel\n"
             f"{c('setup post-leaderboard')}: post the live Top 10 boards again\n"
@@ -234,20 +252,22 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
 
     elif topic == "commands":
         embed.add_field(name="Players", inline=False, value=(
-            f"{c('register')} join the arena\n{c('challenge')} start a 1v1\n{c('result')} submit your win\n"
+            f"{c('register')} join the arena\n{c('update-profile')} new name / title / likes\n"
+            f"{c('challenge')} start a 1v1 (direct or open)\n{c('result')} submit your win\n"
             f"{c('matches')} your open matches\n{c('profile')} stats\n{c('history')} recent matches\n"
             f"{c('leaderboard')} Top 10\n{c('store')} store stock\n{c('redeem')} buy an item\n"
             f"{c('rules')} short rules\n{c('help')} this guide"))
         embed.add_field(name="Organizers", inline=False, value=(
             f"{c('close')} close a match ticket and save the transcript\n"
             f"{c('admin coins')} {c('admin setrank')} {c('admin ban')} {c('admin unban')} {c('admin void')} "
-            f"{c('admin unregister')} {c('admin restock')} {c('admin stock')} {c('admin config')} {c('admin backup')}"))
+            f"{c('admin unregister')} {c('admin edit-player')} {c('admin restock')} {c('admin stock')} {c('admin config')} {c('admin backup')}"))
         embed.add_field(name="Server admins", inline=False, value=(
-            f"{c('setup roles')} {c('setup rank-roles')} {c('setup channels')} {c('setup clear-channel')} "
+            f"{c('setup roles')} {c('setup rank-roles')} {c('setup sync-roles')} {c('setup channels')} {c('setup clear-channel')} "
             f"{c('setup view')} {c('setup post-leaderboard')}"))
         embed.add_field(name="Buttons", inline=False, value=(
             "**Accept / Decline / Cancel** on challenges · **Dispute** in the loser's DM · "
-            "Judge / Organizer review buttons · **Approve / Reject** registrations · **Delivered / Refund** orders"))
+            "Judge / Organizer review buttons · **Approve / Reject** registrations and profile updates · "
+            "**Delivered / Refund** orders"))
 
     embed.set_footer(text=f"{config.BOT_NAME} · use the menu below to switch topics")
     return embed

@@ -58,7 +58,7 @@ STORE_ITEMS = {
 # Every value here can be changed per server with /admin config
 DEFAULT_SETTINGS = {
     "wc_per_win": 100,
-    "challenge_expiry_minutes": 30,
+    "challenge_expiry_minutes": 0,   # 0 = challenges never expire (cancel them with the Cancel button)
     "result_timeout_hours": 72,
     "pair_daily_limit": 2,
     "streak_to_move": 3,
@@ -77,7 +77,7 @@ DEFAULT_SETTINGS = {
 }
 
 # Roles and channels configured through /setup (stored per server)
-ROLE_KEYS = ["role_judge", "role_org", "role_owner", "role_verified", "role_unverified"]
+ROLE_KEYS = ["role_judge", "role_org", "role_owner", "role_verified", "role_unverified", "role_player"]
 # Built-in role ids for the Topgun server. Role ids are unique across Discord, so these
 # only ever match in that server; other servers set their own with /setup roles.
 PRESET_ROLE_IDS = {
@@ -86,6 +86,12 @@ PRESET_ROLE_IDS = {
     "role_owner": 1503943942335365163,       # Server Owner
     "role_verified": 1449919292790542428,    # verified
     "role_unverified": 1450115092464275456,  # Unverified
+    "role_player": 1580840369204240474,      # Arena Warrior (every approved player)
+    "role_rank_immortal": 1579472857547808819,
+    "role_rank_ascendant": 1579473576787050547,
+    "role_rank_veteran": 1579477216331571342,
+    "role_rank_amateur": 1579477680783364226,
+    "role_rank_newbie": 1579478120619048970,
 }
 RANK_ROLE_KEYS = {tier: f"role_rank_{RANKS[tier]['key']}" for tier in RANKS}
 # key -> (label, what it's for). Order = how /setup view lists them.

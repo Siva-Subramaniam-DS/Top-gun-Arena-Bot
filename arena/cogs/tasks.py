@@ -52,7 +52,9 @@ class Jobs(commands.Cog):
 
     # ------------------------------------------------------------ challenges nobody answered
     async def expire_challenges(self):
-        rows = db.all_("SELECT id FROM matches WHERE status='pending' AND expires_at < ?", (db.now(),))
+        """Only when an admin sets challenge_expiry_minutes (0 = challenges never expire)."""
+        rows = db.all_("SELECT id FROM matches WHERE status='pending' AND expires_at IS NOT NULL AND expires_at < ?",
+                       (db.now(),))
         for r in rows:
             cur = db.run("UPDATE matches SET status='expired' WHERE id=? AND status='pending'", (r["id"],))
             if cur.rowcount == 0:
@@ -61,13 +63,17 @@ class Jobs(commands.Cog):
             m = db.get_match(r["id"])
             await refresh_match_card(self.bot, m["id"], view=None)
             await close_dm(self.bot, m, f"{E('pending')} This challenge expired.")
-            await utils.safe_dm(self.bot, m["challenger_id"],
-                                embed=utils.notice(f"{E('pending')} Your challenge to <@{m['opponent_id']}> (Match #{m['id']}) expired.", "wait"))
+            if m["opponent_id"]:
+                to_challenger = f"Your challenge to <@{m['opponent_id']}> (Match #{m['id']}) expired."
+                public = f"<@{m['opponent_id']}> didn't answer <@{m['challenger_id']}>'s challenge in time."
+            else:
+                to_challenger = f"Nobody accepted your open challenge (Match #{m['id']}) in time."
+                public = f"Nobody accepted <@{m['challenger_id']}>'s open challenge in time."
+            await utils.safe_dm(self.bot, m["challenger_id"], embed=utils.notice(f"{E('pending')} {to_challenger}", "wait"))
             guild = self.bot.get_guild(m["guild_id"])
             if guild is not None:
                 await utils.post(guild, "ch_deadline", embed=utils.notice(
-                    f"<@{m['opponent_id']}> didn't answer <@{m['challenger_id']}>'s challenge in time.",
-                    "wait", title=f"{E('pending')} Challenge expired · Match #{m['id']}"))
+                    public, "wait", title=f"{E('pending')} Challenge expired · Match #{m['id']}"))
 
     # ------------------------------------------------------------ "X hours left" reminder
     async def deadline_reminders(self):

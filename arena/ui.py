@@ -5,7 +5,7 @@ import discord
 
 from . import config, db
 from .emojis import E, coins, rank_label
-from .services.players import progress_text
+from .services.players import accept_ranks, progress_text
 from .utils import ts
 
 
@@ -64,17 +64,38 @@ def rules_text(m: sqlite3.Row) -> str:
 
 
 # ---------------------------------------------------------------- challenge / match card
+def is_open_call(m: sqlite3.Row) -> bool:
+    """An open challenge nobody has accepted yet."""
+    return bool(_has(m, "open_call")) and not m["opponent_id"]
+
+
+def allowed_ranks_text(poster_rank: int) -> str:
+    return " · ".join(rank_label(t) for t in sorted(accept_ranks(poster_rank), reverse=True))
+
+
+def expiry_text(m: sqlite3.Row) -> str:
+    return f"Expires {ts(m['expires_at'])}." if m["expires_at"] else "No time limit."
+
+
 def match_card(m: sqlite3.Row) -> discord.Embed:
     """The card in the channel where /challenge was used. Changes with the match status."""
     a, b = m["challenger_id"], m["opponent_id"]
-    vs = (f"<@{a}> {rank_label(m['challenger_rank'])}\n**VS**\n"
-          f"<@{b}> {rank_label(m['opponent_rank'])}")
+    if is_open_call(m):
+        vs = (f"<@{a}> {rank_label(m['challenger_rank'])}\n**VS**\n"
+              f"**Anyone:** {allowed_ranks_text(m['challenger_rank'])}")
+    else:
+        vs = (f"<@{a}> {rank_label(m['challenger_rank'])}\n**VS**\n"
+              f"<@{b}> {rank_label(m['opponent_rank'])}")
     status = m["status"]
 
-    if status == "pending":
+    if status == "pending" and is_open_call(m):
+        embed = discord.Embed(title=f"{E('challenge')} Open Challenge · Match #{m['id']}", color=config.COLOR_MAIN,
+                              description=f"{vs}\n\n{E('pending')} Waiting for someone to accept. {expiry_text(m)}\n"
+                                          f"Press **Accept** to take it: your rank must be "
+                                          f"{rank_label(m['challenger_rank'])} or lower.")
+    elif status == "pending":
         embed = discord.Embed(title=f"{E('challenge')} Challenge Issued · Match #{m['id']}", color=config.COLOR_MAIN,
-                              description=f"{vs}\n\n{E('pending')} Waiting for <@{b}> to accept. "
-                                          f"Expires {ts(m['expires_at'])}.")
+                              description=f"{vs}\n\n{E('pending')} Waiting for <@{b}> to accept. {expiry_text(m)}")
     elif status == "accepted":
         room = _has(m, "room_channel_id")
         where = f" in <#{room}>" if room else ""
@@ -101,7 +122,7 @@ def match_card(m: sqlite3.Row) -> discord.Embed:
     else:
         label = {"declined": "Declined", "expired": "Expired", "cancelled": "Cancelled", "void": "Voided"}.get(status, status)
         embed = discord.Embed(title=f"{E('challenge')} Match #{m['id']} · {label}", color=0x4F545C, description=vs)
-        if m["reject_reason"] and status == "void":
+        if m["reject_reason"] and status in ("void", "cancelled"):
             embed.description += f"\n\nReason: *{m['reject_reason']}*"
     rows = rules_text(m)
     if rows != "Standard 1v1":
@@ -114,7 +135,7 @@ def challenge_dm(m: sqlite3.Row, guild: discord.Guild) -> discord.Embed:
         title=f"{E('challenge')} You've been challenged!",
         color=config.COLOR_MAIN,
         description=(f"<@{m['challenger_id']}> ({rank_label(m['challenger_rank'])}) challenged you to a **1v1** "
-                     f"in **{guild.name}**.\n\nMatch **#{m['id']}** · expires {ts(m['expires_at'])}"),
+                     f"in **{guild.name}**.\n\nMatch **#{m['id']}** · {expiry_text(m)}"),
     )
     embed.add_field(name=f"{E('stats')} Match rules", value=rules_text(m)[:1024], inline=False)
     if _has(m, "bet"):

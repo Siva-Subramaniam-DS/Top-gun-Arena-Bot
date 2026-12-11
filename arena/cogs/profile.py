@@ -11,6 +11,7 @@ from ..utils import ts
 
 STATUS_TEXT = {
     "pending": "waiting for accept",
+    "open": "open challenge: waiting for anyone to accept",
     "accepted": "live: winner submits `/result`",
     "submitted": "waiting for Judge",
     "judged": "waiting for Organizer",
@@ -72,6 +73,9 @@ class Profile(commands.Cog):
         )
         lines = []
         for m in rows:
+            if not m["opponent_id"]:
+                lines.append(f"**#{m['id']}** {STATUS_TEXT['open']}")
+                continue
             other = m["opponent_id"] if m["challenger_id"] == uid else m["challenger_id"]
             lines.append(f"**#{m['id']}** vs <@{other}> · {STATUS_TEXT.get(m['status'], m['status'])}")
         embed = discord.Embed(title=f"{E('challenge')} Your open matches", color=config.COLOR_INFO,
@@ -103,9 +107,13 @@ class Profile(commands.Cog):
             color=config.COLOR_MAIN,
             description=(
                 f"**{E('challenge')} Challenges**\n"
-                f"`/challenge @player tier class` (+ map, bet, best-of…) sends a 1v1 to their DMs.\n"
+                f"`/challenge tier class opponent:@player` (+ map, bet, best-of…) sends a 1v1 to their DMs.\n"
+                f"Leave `opponent` empty for an **open challenge**: anyone your rank or lower can accept it.\n"
                 f"**Challenge up, never down:** you can only challenge your rank or higher.\n"
-                f"**One match at a time.** Max **{db.get_int(gid, 'pair_daily_limit')}** matches vs the same player per 24h.\n"
+                + (f"Challenges wait **{db.get_int(gid, 'challenge_expiry_minutes')} min** for an answer.\n"
+                   if db.get_int(gid, 'challenge_expiry_minutes') else "Challenges don't expire: cancel yours any time before it's accepted.\n")
+                + f"**One match at a time**, one waiting challenge at a time. "
+                f"Max **{db.get_int(gid, 'pair_daily_limit')}** matches vs the same player per 24h.\n"
                 f"On accept, a **private match room** opens for you two.\n\n"
                 f"**{E('judge')} Results**\n"
                 f"The winner submits `/result` in the room with 1–5 screenshots.\n"
@@ -116,7 +124,8 @@ class Profile(commands.Cog):
                 f"With `betting:` the winner also takes both bets.\n\n"
                 f"**{E('rank_up')} Ranks** (highest first)\n{ranks}\n"
                 f"**{need} wins in a row** = rank up · **{need} losses in a row** = rank down.\n"
-                f"Immortal is earned only by winning.\n\n"
+                f"Immortal is earned only by winning.\n"
+                f"Changed your in-game name? Use `/update-profile` with a new screenshot.\n\n"
                 f"**{E('store')} Store** (`/store`)\n"
                 f"{E('vip')} VIP: {price(gid, 'vip'):,} WC · {E('bundle')} Bundle: {price(gid, 'bundle'):,} WC\n"
                 f"Limited stock, first come first served, restocks monthly."
