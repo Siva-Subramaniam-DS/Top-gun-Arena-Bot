@@ -5,7 +5,7 @@ import discord
 
 from . import config, db
 from .emojis import E, coins, rank_label
-from .services.players import progress_text
+from .services.players import coin_ranks, coins_allowed, progress_text
 from .utils import ts
 
 
@@ -54,6 +54,8 @@ def rules_rows(m: sqlite3.Row, *, md: bool = True) -> list[tuple[str, str]]:
         rows.append(("Format", f"Best of {m['best_of']}"))
     if _has(m, "bet"):
         rows.append(("Bet", f"{m['bet']:,} WC each · winner takes {m['bet'] * 2:,} WC"))
+    elif no_coins(m):
+        rows.append(("Coins", "None: ranks more than one apart (ranks still move)"))
     if _has(m, "rules"):
         rows.append(("Extra rules", m["rules"]))
     return rows
@@ -64,17 +66,62 @@ def rules_text(m: sqlite3.Row) -> str:
 
 
 # ---------------------------------------------------------------- challenge / match card
+def is_open_call(m: sqlite3.Row) -> bool:
+    """An open challenge nobody has accepted yet."""
+    return bool(_has(m, "open_call")) and not m["opponent_id"]
+
+
+def coin_ranks_text(rank: int) -> str:
+    return " · ".join(rank_label(t) for t in sorted(coin_ranks(rank), reverse=True))
+
+
+def no_coins(m: sqlite3.Row) -> bool:
+    """No coins in this match: fixed when it starts; before that, judged from the ranks on the card."""
+    if _has(m, "no_coins"):
+        return True
+    if m["status"] == "pending" and m["opponent_id"]:
+        return not coins_allowed(m["challenger_rank"], m["opponent_rank"])
+    return False
+
+
+NO_COINS_WARNING = (f"{E('dispute')} **Levels not compatible for earning coins.** "
+                    "You can level up (or down), but nobody earns coins and there's no bet.")
+
+
+def pending_requests(match_id: int) -> int:
+    return db.one("SELECT COUNT(*) AS n FROM match_requests WHERE match_id=? AND status='pending'", (match_id,))["n"]
+
+
+def expiry_text(m: sqlite3.Row) -> str:
+    return f"Expires {ts(m['expires_at'])}." if m["expires_at"] else "No time limit."
+
+
 def match_card(m: sqlite3.Row) -> discord.Embed:
     """The card in the channel where /challenge was used. Changes with the match status."""
     a, b = m["challenger_id"], m["opponent_id"]
-    vs = (f"<@{a}> {rank_label(m['challenger_rank'])}\n**VS**\n"
-          f"<@{b}> {rank_label(m['opponent_rank'])}")
+    if is_open_call(m):
+        vs = f"<@{a}> {rank_label(m['challenger_rank'])}\n**VS**\n**Anyone**"
+    else:
+        vs = (f"<@{a}> {rank_label(m['challenger_rank'])}\n**VS**\n"
+              f"<@{b}> {rank_label(m['opponent_rank'])}")
     status = m["status"]
 
-    if status == "pending":
+    if status == "pending" and is_open_call(m):
+        waiting = pending_requests(m["id"])
+        text = (f"{vs}\n\n{E('pending')} Waiting for a taker. {expiry_text(m)}\n"
+                f"Press **Request to fight**: <@{a}> picks who plays.\n"
+                f"{E('war_coin')} Coins only vs {coin_ranks_text(m['challenger_rank'])}. "
+                "Anyone else can still play for rank, without coins.")
+        if waiting:
+            text += f"\n\n{E('pending')} **{waiting}** request{'s' if waiting != 1 else ''} waiting for <@{a}>."
+        embed = discord.Embed(title=f"{E('challenge')} Open Challenge · Match #{m['id']}", color=config.COLOR_MAIN,
+                              description=text)
+    elif status == "pending":
+        text = f"{vs}\n\n{E('pending')} Waiting for <@{b}> to accept. {expiry_text(m)}"
+        if no_coins(m):
+            text += f"\n\n{NO_COINS_WARNING}"
         embed = discord.Embed(title=f"{E('challenge')} Challenge Issued · Match #{m['id']}", color=config.COLOR_MAIN,
-                              description=f"{vs}\n\n{E('pending')} Waiting for <@{b}> to accept. "
-                                          f"Expires {ts(m['expires_at'])}.")
+                              description=text)
     elif status == "accepted":
         room = _has(m, "room_channel_id")
         where = f" in <#{room}>" if room else ""
@@ -86,6 +133,10 @@ def match_card(m: sqlite3.Row) -> discord.Embed:
         if hours > 0 and m["accepted_at"]:
             due = m["accepted_at"] + hours * 3600
             text += f"\n{E('pending')} Result deadline: {ts(due, 'f')} ({ts(due)})"
+        else:
+            text += f"\n{E('pending')} No time limit. Can't play? Either player can press **Cancel match**."
+        if _has(m, "cancel_req_by"):
+            text += f"\n\n{E('decline')} {cancel_request_text(m)}"
         if m["reject_reason"]:
             text += f"\n\n{E('dispute')} Last result was rejected: *{m['reject_reason']}*"
         embed = discord.Embed(title=f"{E('challenge')} Match #{m['id']} · Live", color=config.COLOR_INFO, description=text)
@@ -95,13 +146,14 @@ def match_card(m: sqlite3.Row) -> discord.Embed:
                               description=f"{vs}\n\nResult submitted by <@{m['submitted_by']}>.\n"
                                           f"{E('pending')} Waiting for **{stage}**.")
     elif status == "approved":
+        won = (m["coins_awarded"] or 0) + (m["bet"] or 0)
         embed = discord.Embed(title=f"{E('trophy')} Match #{m['id']} · Completed", color=config.COLOR_OK,
                               description=f"{vs}\n\n{E('win')} Winner: <@{m['winner_id']}> "
-                                          f"(+{m['coins_awarded'] or 0:,} WC)")
+                                          + (f"(+{won:,} WC)" if won else "(no coins)"))
     else:
         label = {"declined": "Declined", "expired": "Expired", "cancelled": "Cancelled", "void": "Voided"}.get(status, status)
         embed = discord.Embed(title=f"{E('challenge')} Match #{m['id']} · {label}", color=0x4F545C, description=vs)
-        if m["reject_reason"] and status == "void":
+        if m["reject_reason"] and status in ("void", "cancelled", "declined"):
             embed.description += f"\n\nReason: *{m['reject_reason']}*"
     rows = rules_text(m)
     if rows != "Standard 1v1":
@@ -114,13 +166,52 @@ def challenge_dm(m: sqlite3.Row, guild: discord.Guild) -> discord.Embed:
         title=f"{E('challenge')} You've been challenged!",
         color=config.COLOR_MAIN,
         description=(f"<@{m['challenger_id']}> ({rank_label(m['challenger_rank'])}) challenged you to a **1v1** "
-                     f"in **{guild.name}**.\n\nMatch **#{m['id']}** · expires {ts(m['expires_at'])}"),
+                     f"in **{guild.name}**.\n\nMatch **#{m['id']}** · {expiry_text(m)}"
+                     + (f"\n\n{NO_COINS_WARNING}\nDo you wish to continue? **Accept** to play for rank only, "
+                        "or **Decline**." if no_coins(m) else "")),
     )
     embed.add_field(name=f"{E('stats')} Match rules", value=rules_text(m)[:1024], inline=False)
     if _has(m, "bet"):
         embed.add_field(name=f"{E('war_coin')} Bet", inline=False,
                         value=f"Accepting takes **{m['bet']:,} WC** from you now. The winner gets {m['bet'] * 2:,} WC.")
     return _footer(embed)
+
+
+def request_card(m: sqlite3.Row, p: sqlite3.Row, status: str | None = None) -> discord.Embed:
+    """What the poster of an open challenge sees when someone asks to take it."""
+    uid = p["user_id"]
+    played = p["wins"] + p["losses"]
+    rate = f" · {p['wins'] / played * 100:.0f}% wins" if played else ""
+    poster_rank = db.get_player(m["guild_id"], m["challenger_id"])
+    poster_rank = poster_rank["rank"] if poster_rank else m["challenger_rank"]
+    coin_match = coins_allowed(poster_rank, p["rank"])
+    text = (f"<@{uid}> wants to take your open challenge **Match #{m['id']}**.\n\n"
+            f"**Rank:** {rank_label(p['rank'])}\n**Record:** {p['wins']}W / {p['losses']}L{rate}\n")
+    if coin_match:
+        text += (f"{E('war_coin')} Coin match: **{m['bet']:,} WC** bet each." if m["bet"] else
+                 f"{E('war_coin')} Coin match.")
+    else:
+        text += f"\n{NO_COINS_WARNING}\nDo you wish to continue? **Approve** to play for rank only."
+    if status:
+        text += f"\n\n{status}"
+    embed = discord.Embed(title=f"{E('challenge')} Request to fight · Match #{m['id']}",
+                          color=config.COLOR_MAIN if status is None else 0x4F545C, description=text)
+    if status is None:
+        text_rules = rules_text(m)
+        if text_rules != "Standard 1v1":
+            embed.add_field(name=f"{E('stats')} Match rules", value=text_rules[:1024], inline=False)
+    return _footer(embed, "Reject keeps your challenge open for others")
+
+
+def cancel_request_text(m: sqlite3.Row) -> str:
+    """'X asked to cancel...' line for an accepted match with a pending cancel request."""
+    hours = db.get_int(m["guild_id"], "cancel_wait_hours")
+    due = (m["cancel_req_at"] or 0) + hours * 3600
+    other = m["opponent_id"] if m["cancel_req_by"] == m["challenger_id"] else m["challenger_id"]
+    reason = f" Reason: *{m['cancel_reason']}*" if m["cancel_reason"] else ""
+    when = f"cancelled {ts(due)}" if hours > 0 else "cancelled when they agree"
+    return (f"<@{m['cancel_req_by']}> asked to **cancel** this match.{reason}\n"
+            f"<@{other}> can **Agree**, or submit `/result` if they already won. Otherwise it's {when}.")
 
 
 def challenge_dm_closed(m: sqlite3.Row, text: str) -> discord.Embed:
@@ -177,8 +268,10 @@ def result_card(m: sqlite3.Row, summary: dict, *, full: bool) -> discord.Embed:
         title=f"{E('trophy')} Match #{m['id']} · Result",
         color=config.COLOR_OK,
         description=f"{E('win')} <@{m['winner_id']}> defeated <@{m['loser_id']}>\n"
-                    f"Reward: {coins(summary['coins'])}"
-                    + (f"\n{E('war_coin')} Bet won: **+{summary['bet']:,} WC**" if summary.get("bet") else ""),
+                    + (f"Reward: {coins(summary['coins'])}\n" if summary["coins"] else "")
+                    + (f"{E('war_coin')} Bet won: **+{summary['bet']:,} WC**" if summary.get("bet") else "")
+                    + ("No coins: ranks more than one apart." if summary.get("no_coins") else
+                       "" if summary["coins"] or summary.get("bet") else "No coins in this match."),
     )
 
     def line(p: dict) -> str:

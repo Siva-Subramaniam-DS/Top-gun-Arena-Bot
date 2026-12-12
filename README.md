@@ -33,15 +33,15 @@ It runs in several servers at once. Each server has its own players, coins, rank
 
 | Area | What it does |
 |---|---|
-| **Registration** | `/register` with a profile screenshot. Gemini reads the Player ID, name, clan tag, title and likes. The player confirms or edits, then staff approve. One game account per player. |
-| **Challenges** | `/challenge` with tier, class, ship and equipment categories, map (or random), best-of, tournament name, extra rules and an optional **War Coin bet**. Challenge up only, one match at a time. |
+| **Registration** | `/register` with a profile screenshot. Gemini reads the Player ID, name, clan tag, title and likes. The player confirms or edits, then staff approve. One game account per player. `/update-profile` for a new name, clan, title or likes (staff approve, rank and coins stay). |
+| **Challenges** | `/challenge` with tier, class, ship and equipment categories, map (or random), best-of, tournament name, extra rules and a **War Coin bet** (50 WC minimum). Pick an opponent, or post an **open challenge**: anyone can request it and the poster approves or rejects each request. Coins only between players within one rank; further apart = rank-only match after a warning. Nothing expires; either player can **Cancel match**. One match at a time. |
 | **Match tickets** | Each accepted challenge gets a **private ticket channel** with the rules, pinging both players, Judges and Organizers. |
 | **Results** | The winner submits 1–5 screenshots. **Judge** confirms, then an **Organizer** gives final approval. The loser can **dispute**. |
 | **Transcripts** | `/close` saves the whole match (rules, result, screenshots, timeline, ticket chat) as one **`.html` file** that opens in Chrome. |
-| **War Coins** | Paid per win, plus bets. The leaderboard ranks **total earned**. |
-| **Ranks** | Newbie → Amateur → Veteran → Ascendant → Immortal. 3 wins in a row = up, 3 losses = down. Rank roles sync automatically. |
+| **War Coins** | The winner takes both bets (players pick the amount). New players start with 50 WC; anyone below 50 is topped back up once a week. The leaderboard ranks **total earned**. |
+| **Ranks** | Newbie → Amateur → Veteran → Ascendant → Immortal. 3 wins in a row = up, 3 losses = down. Rank roles and the player role (Arena Warrior) sync automatically. |
 | **Store** | VIP and Bundle with monthly stock and a monthly limit per player. Organizers deliver and can refund. |
-| **Automation** | Challenge expiry, result deadlines with reminders, overdue-review pings, monthly restock, daily backups and daily database cleanup. |
+| **Automation** | Unanswered "Cancel match" requests go through after 24h, overdue-review pings, monthly restock, daily backups and daily database cleanup. Optional challenge expiry and result deadlines (off by default). |
 | **Look** | Every message is an embed with the Topgun custom emojis. No hidden replies. Errors remove themselves after 20 seconds. |
 | **Help** | `/help` explains every feature in-app, with a topic menu and this server's real settings. |
 
@@ -108,7 +108,7 @@ The console shows `Synced 14 slash commands` and `Logged in as Topgun Arena#…`
 ### Run on bot-hosting (Pterodactyl)
 
 1. Create a **Python** server with Python 3.11+.
-2. Upload `main.py`, `requirements.txt`, the `arena/` folder and your `.env` (in **Files**).
+2. Upload `main.py`, `requirements.txt`, the `arena/` folder (including `arena/assets/help/`, the /help GIFs) and your `.env` (in **Files**).
 3. Set the startup file to `main.py`. Most panels install `requirements.txt` automatically.
    If not, run `pip install -r requirements.txt` in the console.
 4. Press **Start** and watch the console for `Logged in as …`.
@@ -124,7 +124,9 @@ Run these as a server admin (**Manage Server**):
 
 ```
 /setup roles       judge:@Judge organizer:@Organizer server_owner:@Owner verified:@verified unverified:@Unverified
+                   player:@Arena Warrior
 /setup rank-roles  immortal:@Immortal ascendant:@Ascendant veteran:@Veteran amateur:@Amateur newbie:@Newbie
+/setup sync-roles  ← gives players who are already registered their rank role + player role
 /setup channels    arena:#arena registration:#registration players_chat:#players-chat
                    ticket_category:<Match Tickets category> staff_chat:#staff-chat
                    result_review:#result-review results:#results announcements:#announcements
@@ -162,6 +164,8 @@ You can set things a few at a time and run the command again to change one. `/se
 | **Server Owner** | Everything |
 | **verified** | Required to play (`/register`, `/challenge`, `/redeem`) |
 | **Unverified** | Blocked from playing |
+| **Player** (Arena Warrior) | Given automatically to every approved player, removed on `/admin unregister` |
+| **Rank roles** | One per rank. The bot gives the right one on approval and every rank change, and removes the others |
 
 The Topgun server's roles are built in, so it can skip `/setup roles`:
 
@@ -172,12 +176,21 @@ The Topgun server's roles are built in, so it can skip `/setup roles`:
 | Server Owner | `1503943942335365163` |
 | verified | `1449919292790542428` |
 | Unverified | `1450115092464275456` |
+| Arena Warrior (player) | `1580840369204240474` |
+| Immortal | `1579472857547808819` |
+| Ascendant | `1579473576787050547` |
+| Veteran | `1579477216331571342` |
+| Amateur | `1579477680783364226` |
+| Newbie | `1579478120619048970` |
+
+After updating the bot, run `/setup sync-roles` once so players who registered earlier get their roles.
 
 Members with **Manage Server** and the IDs in `OWNER_IDS` always count as Server Owner.
 
 ### Checklist
 
-- [ ] The bot's role is **above all rank roles** (Server Settings → Roles), or it can't give them.
+- [ ] The bot's role is **above all rank roles and the player role** (Server Settings → Roles), and it has **Manage Roles**, or it can't give them.
+- [ ] The bot can ping the rank roles for open challenges: either the roles are mentionable, or the bot has **Mention @everyone, @here and All Roles** in the Arena channel.
 - [ ] The bot has **Manage Channels** and **Manage Roles** in the ticket category.
 - [ ] In every arena channel the bot has **View, Send, Embed Links, Attach Files** (`/setup channels` warns you).
 - [ ] Organizers can use `/admin`: Server Settings → Integrations → Topgun Arena → `/admin` → add the Organizer and Server Owner roles.
@@ -188,13 +201,15 @@ Members with **Manage Server** and the IDs in `OWNER_IDS` always count as Server
 ## 6. How a match works
 
 ```
-/register ──► staff approve ──► /challenge @player (rules + bet)
+/register ──► staff approve ──► /challenge (rules + bet)
                                      │
-                     opponent: Accept / Decline (DM)
-                                     │ accept: both bets taken
+            direct: opponent Accept / Decline (DM)
+            open:   players press Request to fight, poster Approves one
+                    (Reject keeps the challenge open)
+                                     │ accept: both bets taken (no bet if ranks 2+ apart)
                                      ▼
                      🔒 match ticket opens (rules + pings)
-                                     │ play
+                                     │ play  (can't? Cancel match → other agrees / 24h)
                      winner: /result + 1–5 screenshots
                                      │
             Judge (stage 1) ──► Organizer (stage 2) ──► approved
@@ -207,8 +222,10 @@ Members with **Manage Server** and the IDs in `OWNER_IDS` always count as Server
 |---|---|---|
 | Register | Player | `/register` + screenshot → confirm/edit → card in Staff Chat |
 | Placement | Judge / Organizer | **Approve** (rank from title/likes) or **Reject** with a reason |
-| Challenge | Player | `/challenge` in Arena. The opponent gets the full rules with Accept/Decline |
-| Accept | Opponent | Both bets are taken, the ticket opens, the deadline starts |
+| Challenge | Player | `/challenge` in Arena. Direct: the opponent gets the full rules with Accept/Decline (Decline deletes it). Open: the card pings the ranks that play the poster for coins; anyone can press **Request to fight** |
+| Request | Poster | Gets each request in DMs (rank + record, and a "levels not compatible" warning if 2+ ranks apart). **Approve** starts the match, **Reject** keeps the challenge open for others |
+| Accept | Opponent / poster | Both bets are taken and the ticket opens. Any other challenge or request either player had waiting is withdrawn |
+| Cancel match | Either player | The other player agrees (or submits a win). With no answer it's cancelled after 24h. Bets refunded |
 | Submit | Winner | `/result` in the ticket with 1–5 screenshots. The loser gets a **Dispute** button |
 | Stage 1 | Judge | Confirm Winner · Other Player Won · Reject |
 | Stage 2 | Organizer (not the Judge) | Final Approve · Reject |
@@ -243,34 +260,39 @@ One game account (Player ID) can only be registered once.
 
 | Option | Required | Choices |
 |---|---|---|
-| `opponent` | ✅ | The player (your rank or higher) |
 | `tier` | ✅ | Tier-3, Tier-2, Tier-1 |
 | `class` | ✅ | Corvette, Frigate, Destroyer, Cruiser, Battleship, Assault Landing Ship, Ekranoplan, Hovercraft, Submarine, Carrier, Assault Carrier |
+| `opponent` | | The player you want to fight. **Leave it empty for an open challenge** |
 | `ship` | | +Dollars, +Gold, +Battle Pass, +Ranked, +Gacha, +Bundle |
 | `equipment` | | +Dollars, +Gold, +Battle Pass, +Event Pass, +Community, +Ranked, +Gacha, +Bundle |
 | `map` | | Random, New Storm (2024), Arid Frontier, Islands of Iceland, Unexplored Rocks, Arctic, Lost City, Polar Frontier, Hidden Dragon, Monstrous Maelstrom, Two Samurai, Stone Peaks, Viking Bay, Rising Fortress, Greenlands, Old Storm |
-| `betting` | | War Coins each player bets |
+| `betting` | | War Coins each player bets (empty = the 50 WC minimum) |
 | `best-of` | | Best of 1, 3 or 5 |
 | `tour-name` | | Tournament name |
 | `additional-rules` | | Any extra rules |
 
 * **Ship and equipment categories include everything above the pick.** `ship: +Ranked` allows Dollars, Gold, Battle Pass and Ranked ships.
-* **Challenge up, never down:** only your rank or higher.
-* **One match at a time:** nobody can send or receive a challenge while they have one waiting to be accepted or being played. Results waiting for staff don't count.
-* A maximum of 2 matches against the same player per 24h. The challenge expires after 30 minutes.
+* **Coins only within one rank.** A Veteran plays Ascendant, Veteran and Amateur players for coins. Players further apart can still fight: ranks and streaks move, but **no coins and no bet**. Both sides see "Levels not compatible for earning coins. Do you wish to continue?" first.
+* **Open challenge:** leave `opponent` empty. The card is posted in Arena with **Request to fight** and pings the rank roles that play the poster for coins. Anyone can request (same checks: registered, verified, not banned, not playing, enough coins for the bet, pair limit). The poster gets each request in DMs and presses **Approve** (the match starts, other requests are closed) or **Reject** (the challenge stays open; that player can't request it again). Requesters can withdraw.
+* **Direct challenge:** the opponent presses **Accept** or **Decline**. Decline deletes the challenge.
+* **Challenges don't expire** by default. The challenger can cancel any time before it's accepted. An admin can set a time limit with `/admin config challenge_expiry_minutes`.
+* **One match at a time:** you can't send or accept a challenge while you're playing one. Results waiting for staff don't count.
+* **One waiting challenge at a time.** When you join a match, your waiting challenge is withdrawn automatically.
+* A maximum of 2 matches against the same player per 24h.
 
 ### Play and submit
 
 When the challenge is accepted, a private ticket `#match-12-you-vs-them` opens. Sort out the lobby there.
-The **winner** runs `/result` in the ticket with 1–5 screenshots. You have 72 hours, with a reminder 12 hours before the deadline.
-If no result arrives in time, the match closes with no coins paid and bets refunded.
+The **winner** runs `/result` in the ticket with 1–5 screenshots. There's **no time limit**.
+**Can't play after all?** Either player presses **Cancel match** (in the ticket or on the card). The other player presses **Agree to cancel**, or submits `/result` if they already won (that stops the cancel). With no answer, the match is cancelled after 24 hours. Bets are refunded. The player who asked can take it back.
+An admin can bring back a result deadline with `/admin config result_timeout_hours 72`.
 
 If a result is wrong, the loser presses **Dispute** in their DM and it goes back to the Judges.
 
 ### Coins, bets and store
 
-* Each approved win: **100 WC**.
-* **Bets:** both players bet the same amount. Both bets are taken on accept, and the **winner gets both**. If the match is voided or runs out of time, both are refunded.
+* **You play for the bets.** Every coin match has a bet of at least **50 WC** from each player (players choose more with `betting:`). Both bets are taken on accept and the **winner gets both**. Voided or cancelled matches refund both. There's no fixed reward per win (an admin can add one with `wc_per_win`).
+* **Starting coins and top-ups:** approved players start with **50 WC**. A player below 50 WC (with no bet waiting) is topped back up to 50 WC, at most **once every 7 days**.
 * `/store` shows stock. `/redeem` buys. **VIP 1,600 WC** (3 per month) and **Bundle 4,000 WC** (1 per month), with 1 item per player per month. An Organizer delivers it in-game.
 
 ### Ranks and stats
@@ -325,7 +347,8 @@ Every reply is public. Error replies delete themselves after 20 seconds. The onl
 |---|---|
 | `/help [topic]` | The full in-app guide with a topic menu |
 | `/register screenshot` | Join the arena |
-| `/challenge opponent tier class […]` | Start a 1v1 (see the option table above) |
+| `/update-profile screenshot` | New in-game name, clan, title or likes. Staff approve; rank, coins and stats stay |
+| `/challenge tier class [opponent] […]` | Start a 1v1, or an open challenge without `opponent` (see the option table above) |
 | `/result screenshot1 [match] [screenshot2–5]` | Winner submits the result (in the match ticket, `match` isn't needed) |
 | `/matches` | Your open challenges and matches |
 | `/profile [player]` | Rank, coins, record, win rate, streaks |
@@ -344,7 +367,8 @@ Every reply is public. Error replies delete themselves after 20 seconds. The onl
 | `/admin setrank player rank` | Set a rank (resets the streak) |
 | `/admin ban player reason` · `/admin unban player` | Block or allow a player |
 | `/admin void match reason` | Cancel an unfinished match. No coins are paid and bets are refunded |
-| `/admin unregister player` | Remove a player. Their open matches are voided and the opponent's bet is refunded |
+| `/admin unregister player` | Remove a player. Their open matches are voided, the opponent's bet is refunded and their arena roles are removed |
+| `/admin edit-player player [name] [clan] [title] [likes] [player-id]` | Fix a player's details directly. Rank, coins and stats stay |
 | `/admin restock` | Refill the store to the monthly amounts |
 | `/admin stock item amount` | Set how many are left this month |
 | `/admin config setting value` | Change a setting (section 10) |
@@ -354,8 +378,9 @@ Every reply is public. Error replies delete themselves after 20 seconds. The onl
 
 | Command | What it does |
 |---|---|
-| `/setup roles` | Judge, Organizer, Server Owner, verified, unverified |
+| `/setup roles` | Judge, Organizer, Server Owner, verified, unverified, player (Arena Warrior) |
 | `/setup rank-roles` | A Discord role per rank |
+| `/setup sync-roles` | Give every registered player their rank role and player role now |
 | `/setup channels` | All arena channels, Players Chat and the ticket category |
 | `/setup clear-channel` | Unset one channel |
 | `/setup view` | Show the setup and settings |
@@ -369,9 +394,12 @@ Change with `/admin config setting value`. Each server has its own.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `wc_per_win` | 100 | War Coins per approved win |
-| `challenge_expiry_minutes` | 30 | How long a challenge waits for Accept |
-| `result_timeout_hours` | 72 | Accepted matches with no result are closed after this (0 = never) |
+| `wc_per_win` | 0 | Extra War Coins the bot pays per approved coin-match win (0 = the winner only takes the bets) |
+| `min_bet` | 50 | Smallest bet in a coin match, the starting coins and the top-up amount (0 = bets optional, no top-ups) |
+| `bailout_days` | 7 | A player below `min_bet` is topped up at most once per this many days (0 = never) |
+| `cancel_wait_hours` | 24 | After "Cancel match", how long the other player has to answer before it's cancelled |
+| `challenge_expiry_minutes` | 0 | How long a challenge waits for Accept (0 = never expires) |
+| `result_timeout_hours` | 0 | Accepted matches with no result are closed after this (0 = never) |
 | `deadline_reminder_hours` | 12 | Remind players this long before the result deadline |
 | `review_reminder_hours` | 6 | Ping Judge/Organizer if a result waits this long |
 | `pair_daily_limit` | 2 | Max matches vs the same player per 24h (0 = no limit) |
@@ -405,7 +433,7 @@ Game options (tiers, classes, categories, maps) are lists at the top of `arena/c
 
 ## 12. Match tickets and HTML transcripts
 
-* **Ticket:** created when the challenge is **accepted**, as `#match-<number>-<player>-vs-<player>` in the ticket category (`/setup channels ticket_category:`). Visible only to the two players, Judges, Organizers and the Server Owner. The first message is the **rules embed** (with the deadline), and it **pings both players and the Judge and Organizer roles**.
+* **Ticket:** created when the challenge is **accepted**, as `#match-<number>-<player>-vs-<player>` in the ticket category (`/setup channels ticket_category:`). Visible only to the two players, Judges, Organizers and the Server Owner. The first message is the **rules embed** (with the **Cancel match** button), and it **pings both players and the Judge and Organizer roles**.
 * **Inside the ticket:** players chat and the winner uses `/result`. The bot posts the rejection, approval or void notices there.
 * **`/close` (Organizer):** only for finished matches (approved, voided, expired). The bot reads the whole ticket and builds the transcript.
 * **Transcript:** one `.html` file posted in Transcripts with a summary card. **Download it and open it in Chrome.** It contains:
@@ -451,10 +479,11 @@ the Results post and the HTML transcript. As a result, `/history` and `/matches`
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `players` | player per server | `rank` (0 Newbie … 4 Immortal), `coins`, `total_earned`, `wins`, `losses`, `streak`, `status`, `banned`, `ingame_id`, `ingame_name`, `clan_tag`, `title`, `likes`, `reg_source` |
-| `matches` | challenge | `status`, rules (`tier`, `ship_class`, `ship_cat`, `equip_cat`, `map`, `best_of`, `tour_name`, `rules`), `bet`, `bet_held`, `winner_id`, `judge_id`, `approver_id`, `room_channel_id`, `closed_at`, `transcript_message_id` |
+| `players` | player per server | `rank` (0 Newbie … 4 Immortal), `coins`, `total_earned`, `wins`, `losses`, `streak`, `status`, `banned`, `ingame_id`, `ingame_name`, `clan_tag`, `title`, `likes`, `reg_source`, `pending_update` (/update-profile waiting for staff), `bailout_at` (last free top-up) |
+| `matches` | challenge | `status`, rules (`tier`, `ship_class`, `ship_cat`, `equip_cat`, `map`, `best_of`, `tour_name`, `rules`), `bet`, `bet_held`, `open_call` (open challenge: `opponent_id` is 0 until accepted), `no_coins` (ranks 2+ apart), `cancel_req_by` / `cancel_req_at` / `cancel_reason` (Cancel match), `winner_id`, `judge_id`, `approver_id`, `room_channel_id`, `closed_at`, `transcript_message_id` |
+| `match_requests` | request to take an open challenge | `match_id`, `user_id`, `status` (pending / approved / rejected / withdrawn / closed), where the poster's request card is |
 | `match_events` | thing that happened in a match | `event`, `actor_id`, `detail` (the transcript timeline) |
-| `transactions` | coin change | `amount`, `balance_after`, `reason` (match_win, bet_stake, bet_win, bet_return, bet_refund, store_purchase, store_refund, admin_adjust) |
+| `transactions` | coin change | `amount`, `balance_after`, `reason` (match_win, bet_stake, bet_win, bet_return, bet_refund, bailout, starting_coins, store_purchase, store_refund, admin_adjust) |
 | `orders` | store purchase | `item`, `price`, `month`, `status` |
 | `store_stock` | item per server | `remaining` |
 | `guild_settings` | setting per server | channel/role IDs and `/admin config` values |
@@ -515,7 +544,7 @@ arena/
     store.py             prices, stock, restock
   cogs/
     register.py          /register + registration review
-    challenge.py         /challenge + Accept/Decline/Cancel
+    challenge.py         /challenge (direct + open), requests, Accept/Decline/Cancel, Cancel match
     rooms.py             match tickets + /close
     results.py           /result, Judge/Organizer review, disputes, payouts
     profile.py           /profile /history /matches /leaderboard /rules
@@ -523,7 +552,8 @@ arena/
     admin.py             /admin …
     setup_cog.py         /setup …
     tasks.py             background jobs (expiry, reminders, restock, backups, cleanup)
-    help_cog.py          /help
+    help_cog.py          /help (one page per topic, with an animated GIF on 7 of them)
+  assets/help/           the /help GIFs: <topic>.gif (delete one and that page simply has no animation)
 tools/
   view_db.py             read-only database viewer
   make_demo_db.py        builds a demo database
@@ -541,9 +571,13 @@ tools/
 | "Please use this command in #players-chat" | Players Chat is set, so player commands only work there. Unset it with `/setup clear-channel` |
 | `/close` says to set Transcripts | `/setup channels transcripts:#transcripts` |
 | `/close` says the match isn't finished | Approve the result first, or `/admin void` it |
-| Rank roles aren't given | Move the bot's role **above** the rank roles |
+| Rank roles aren't given | Move the bot's role **above** the rank roles and the player role, then run `/setup sync-roles` |
+| Open challenges don't ping anyone | Set the rank roles (`/setup rank-roles`), and let the bot mention them (mentionable roles, or **Mention All Roles** permission) |
+| A player changed their in-game name | They use `/update-profile` with a new screenshot. Staff can also use `/admin edit-player`. Don't unregister them: that wipes coins and stats |
 | `/admin` is missing for Organizers | Server Settings → Integrations → Topgun Arena → `/admin` → allow the Organizer role |
 | `/register` always asks to type details | Check `GEMINI_API_KEY` in `.env` and restart. The console shows Gemini errors |
 | Emojis show as plain unicode | See section 14. The console lists the missing emoji IDs |
 | A transcript has no images | The images were too large together, so the bot dropped them to fit Discord's upload limit. Screenshots are always tried first |
-| Accept fails with "needs X WC" | One player doesn't have enough coins for the bet any more. The challenge stays open until it expires |
+| Accept fails with "needs X WC" | One player doesn't have enough coins for the bet any more. The challenge stays open |
+| A player has 0 WC and can't bet | They get a free top-up to `min_bet` once every `bailout_days`. Until then they can play rank-only matches (2+ ranks apart), or staff can use `/admin coins` |
+| A live match is stuck (nobody plays) | Either player presses **Cancel match**; it goes through after 24h with no answer. Staff can always `/admin void` it |

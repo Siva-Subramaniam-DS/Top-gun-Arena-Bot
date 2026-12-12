@@ -38,9 +38,13 @@ def next_rank_state(rank: int, streak: int, won: bool, need: int) -> tuple[int, 
     return rank, streak
 
 
-def can_challenge(challenger_rank: int, target_rank: int) -> bool:
-    """Challenge up, never down."""
-    return target_rank >= challenger_rank
+COIN_RANK_GAP = 1  # coins only between players at most this many ranks apart
+
+
+def coins_allowed(rank_a: int, rank_b: int) -> bool:
+    """Same rank or one rank apart: a coin match. Further apart: ranks still move, but no coins
+    (so higher ranks can't farm coins from Newbies)."""
+    return abs(rank_a - rank_b) <= COIN_RANK_GAP
 
 
 def progress_text(rank: int, streak: int, need: int) -> str:
@@ -57,20 +61,47 @@ def progress_text(rank: int, streak: int, need: int) -> str:
     return f"Win {need} in a row to rank up"
 
 
-async def sync_rank_role(guild: discord.Guild, user_id: int, tier: int) -> None:
-    """Give the role for `tier` and remove other rank roles (if roles are set up)."""
+def coin_ranks(rank: int) -> list[int]:
+    """Ranks that play this rank for coins (own rank and one above/below)."""
+    return [t for t in sorted(config.RANKS) if coins_allowed(t, rank)]
+
+
+def _role(guild: discord.Guild, key: str) -> discord.Role | None:
+    rid = db.get_id(guild.id, key)
+    return guild.get_role(rid) if rid else None
+
+
+async def sync_rank_role(guild: discord.Guild, user_id: int, tier: int) -> str:
+    """Give the role for `tier` plus the player role (e.g. Arena Warrior), and remove the
+    other rank roles. Only roles that are set up are touched.
+    Returns 'ok', 'missing' (not in the server) or 'failed' (no permission)."""
     member = await utils.get_member(guild, user_id)
     if member is None:
-        return
-    role_ids = {t: db.get_id(guild.id, key) for t, key in config.RANK_ROLE_KEYS.items()}
-    want = role_ids.get(tier)
-    remove = [guild.get_role(rid) for t, rid in role_ids.items() if rid and t != tier]
-    remove = [r for r in remove if r is not None and r in member.roles]
-    add = guild.get_role(want) if want else None
+        return "missing"
+    roles = {t: _role(guild, key) for t, key in config.RANK_ROLE_KEYS.items()}
+    remove = [r for t, r in roles.items() if r is not None and t != tier and r in member.roles]
+    add = [r for r in (roles.get(tier), _role(guild, "role_player")) if r is not None and r not in member.roles]
     try:
         if remove:
             await member.remove_roles(*remove, reason="Topgun Arena rank change")
-        if add is not None and add not in member.roles:
-            await member.add_roles(add, reason="Topgun Arena rank change")
+        if add:
+            await member.add_roles(*add, reason="Topgun Arena rank / player role")
     except discord.HTTPException as exc:
         log.warning("Role sync failed in %s for %s: %s (check bot role position / Manage Roles)", guild.id, user_id, exc)
+        return "failed"
+    return "ok"
+
+
+async def remove_arena_roles(guild: discord.Guild, user_id: int) -> None:
+    """Player left the arena: take away every rank role and the player role."""
+    member = await utils.get_member(guild, user_id)
+    if member is None:
+        return
+    keys = list(config.RANK_ROLE_KEYS.values()) + ["role_player"]
+    remove = [r for r in (_role(guild, k) for k in keys) if r is not None and r in member.roles]
+    if not remove:
+        return
+    try:
+        await member.remove_roles(*remove, reason="Topgun Arena: unregistered")
+    except discord.HTTPException as exc:
+        log.warning("Role removal failed in %s for %s: %s", guild.id, user_id, exc)

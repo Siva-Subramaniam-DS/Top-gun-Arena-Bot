@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS players (
     reg_message_id  INTEGER,
     reviewed_by     INTEGER,
     reg_source      TEXT,            -- JSON: what the AI read and which fields the player edited/typed
+    pending_update  TEXT,            -- JSON: /update-profile waiting for staff
+    bailout_at      INTEGER,         -- last free top-up to min_bet
     created_at      INTEGER NOT NULL,
     PRIMARY KEY (guild_id, user_id)
 );
@@ -85,6 +87,11 @@ CREATE TABLE IF NOT EXISTS matches (
     rules               TEXT,
     bet                 INTEGER NOT NULL DEFAULT 0,   -- War Coins each player stakes
     bet_held            INTEGER NOT NULL DEFAULT 0,   -- 1 while both stakes are held by the bot
+    open_call           INTEGER NOT NULL DEFAULT 0,   -- 1 = open challenge: anyone can ask to take it, the poster picks (opponent_id 0 until then)
+    no_coins            INTEGER NOT NULL DEFAULT 0,   -- 1 = ranks more than one apart: ranks move, no coins, no bet
+    cancel_req_by       INTEGER,          -- player who pressed "Cancel match"
+    cancel_req_at       INTEGER,
+    cancel_reason       TEXT,
     -- private match room
     room_channel_id     INTEGER,
     closed_at           INTEGER,
@@ -124,6 +131,19 @@ CREATE TABLE IF NOT EXISTS store_stock (
     remaining   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, item)
 );
+
+-- people asking to take an open challenge; the poster approves one
+CREATE TABLE IF NOT EXISTS match_requests (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id        INTEGER NOT NULL,
+    guild_id        INTEGER NOT NULL,
+    user_id         INTEGER NOT NULL,
+    status          TEXT    NOT NULL DEFAULT 'pending',   -- pending / approved / rejected / withdrawn / closed
+    created_at      INTEGER NOT NULL,
+    note_channel_id INTEGER,          -- the request card the poster sees (DM, or the arena channel)
+    note_message_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_requests_match ON match_requests (match_id);
 
 CREATE TABLE IF NOT EXISTS orders (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -184,6 +204,13 @@ _ADDED_COLUMNS = [
     ("matches", "closed_by", "INTEGER"),
     ("matches", "transcript_channel_id", "INTEGER"),
     ("matches", "transcript_message_id", "INTEGER"),
+    ("matches", "open_call", "INTEGER NOT NULL DEFAULT 0"),
+    ("players", "pending_update", "TEXT"),
+    ("matches", "no_coins", "INTEGER NOT NULL DEFAULT 0"),
+    ("matches", "cancel_req_by", "INTEGER"),
+    ("matches", "cancel_req_at", "INTEGER"),
+    ("matches", "cancel_reason", "TEXT"),
+    ("players", "bailout_at", "INTEGER"),
 ]
 
 
@@ -304,6 +331,7 @@ def cleanup(guild_id: int, keep_days: int, current_month: str) -> dict:
     out = {}
     with transaction() as c:
         out["events"] = c.execute(f"DELETE FROM match_events WHERE match_id IN ({old_matches})", params).rowcount
+        c.execute(f"DELETE FROM match_requests WHERE match_id IN ({old_matches})", params)
         out["matches"] = c.execute(f"DELETE FROM matches WHERE id IN ({old_matches})", params).rowcount
         out["coin_history"] = c.execute("DELETE FROM transactions WHERE guild_id=? AND created_at < ?",
                                         (guild_id, cutoff)).rowcount

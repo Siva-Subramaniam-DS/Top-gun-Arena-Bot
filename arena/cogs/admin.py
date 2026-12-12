@@ -1,5 +1,6 @@
 """/admin: Organizer / Server Owner tools."""
 import os
+import re
 
 import discord
 from discord import app_commands
@@ -8,9 +9,10 @@ from discord.ext import commands
 from .. import config, db, utils
 from ..emojis import E, coins, rank_label
 from ..services import bets, economy, leaderboard, store
-from ..services.players import sync_rank_role
+from ..services import reader
+from ..services.players import remove_arena_roles, sync_rank_role
 from . import rooms
-from .challenge import close_dm, refresh_match_card
+from .challenge import close_dm, close_requests, drop_player_requests, refresh_match_card
 from .results import update_review_card
 
 RANK_CHOICES = [app_commands.Choice(name=config.RANKS[t]["name"], value=t) for t in sorted(config.RANKS, reverse=True)]
@@ -111,9 +113,10 @@ class Admin(commands.GroupCog, group_name="admin", group_description="Topgun Are
         m = db.get_match(match)
         await refresh_match_card(self.bot, match, view=None)
         await close_dm(self.bot, m, f"Voided by staff: {reason}")
+        await close_requests(self.bot, match, f"staff voided the challenge ({reason}).")
         if m["review_message_id"]:
             await update_review_card(self.bot, m)
-        for uid in (m["challenger_id"], m["opponent_id"]):
+        for uid in filter(None, (m["challenger_id"], m["opponent_id"])):
             await utils.safe_dm(self.bot, uid, embed=utils.notice(f"{E('decline')} Match #{match} in **{interaction.guild.name}** was voided by staff: {reason}", "warn"))
         await utils.log_event(interaction.guild, f"{E('decline')} {interaction.user.mention} voided Match #{match}: {reason}")
         await rooms.ask_to_close(self.bot, m, f"{E('decline')} This match was **voided** by staff: {reason}"
@@ -133,10 +136,65 @@ class Admin(commands.GroupCog, group_name="admin", group_description="Topgun Are
             db.add_event(mid, interaction.user.id, "voided", "Player unregistered")
             bets.refund(mid, interaction.user.id)  # the other player gets their stake back
             await rooms.ask_to_close(self.bot, db.get_match(mid), f"{E('decline')} Match voided: {player.mention} was unregistered.")
+            await refresh_match_card(self.bot, mid)
+            await close_requests(self.bot, mid, f"{player.mention} left the arena.")
+        await drop_player_requests(self.bot, interaction.guild_id, player.id, f"{player.mention} left the arena.")
         db.run("DELETE FROM players WHERE guild_id=? AND user_id=?", (interaction.guild_id, player.id))
         await utils.say(interaction, f"{player.mention} removed. They can `/register` again.", "ok")
+        await remove_arena_roles(interaction.guild, player.id)
         await utils.log_event(interaction.guild, f"🗑️ {interaction.user.mention} unregistered {player.mention}")
         await leaderboard.refresh(interaction.guild)
+
+    @app_commands.command(name="edit-player", description="Fix a player's in-game details (rank, coins and stats stay)")
+    @app_commands.rename(ingame_name="name", clan_tag="clan", player_id="player-id")
+    @app_commands.describe(
+        ingame_name="New in-game name (without the [clan tag])",
+        clan_tag="Clan tag without brackets. Type - to remove it",
+        title="In-game title",
+        likes="Like count",
+        player_id="New 16-character Player ID (only if they really changed game account)",
+    )
+    @app_commands.choices(title=[app_commands.Choice(name=t, value=t) for t in config.TITLES])
+    async def edit_player(self, interaction: discord.Interaction, player: discord.Member,
+                          ingame_name: app_commands.Range[str, 1, 40] | None = None,
+                          clan_tag: app_commands.Range[str, 1, 12] | None = None,
+                          title: app_commands.Choice[str] | None = None,
+                          likes: app_commands.Range[int, 0, 100_000_000] | None = None,
+                          player_id: app_commands.Range[str, 4, 24] | None = None):
+        p = await self._player(interaction, player)
+        if p is None:
+            return
+        new = {}
+        if ingame_name is not None:
+            new["ingame_name"] = re.sub(r"^\s*\[[^\]]*\]\s*", "", ingame_name).strip() or ingame_name.strip()
+        if clan_tag is not None:
+            tag = clan_tag.strip().strip("[]").strip()
+            new["clan_tag"] = None if tag in ("", "-") else tag
+        if title is not None:
+            new["title"] = title.value
+        if likes is not None:
+            new["likes"] = likes
+        if player_id is not None:
+            pid = reader.clean_player_id(player_id)
+            taken = db.one("SELECT user_id FROM players WHERE guild_id=? AND UPPER(ingame_id)=? AND user_id!=? "
+                           "AND status IN ('pending','active')", (interaction.guild_id, pid.upper(), player.id))
+            if taken:
+                await utils.say(interaction, f"Player ID `{pid}` is already registered to <@{taken['user_id']}>.", "error")
+                return
+            new["ingame_id"] = pid
+        new = {k: v for k, v in new.items() if v != p[k]}
+        if not new:
+            await utils.say(interaction, "Nothing changed. Fill in at least one field that's different.", "warn")
+            return
+        db.run(f"UPDATE players SET {', '.join(f'{k}=?' for k in new)} WHERE guild_id=? AND user_id=?",
+               (*new.values(), interaction.guild_id, player.id))
+        label = {"ingame_name": "Name", "clan_tag": "Clan", "title": "Title", "likes": "Likes", "ingame_id": "Player ID"}
+        lines = [f"**{label[k]}:** {p[k] if p[k] not in (None, '') else '—'} → **{v if v not in (None, '') else '—'}**"
+                 for k, v in new.items()]
+        await utils.say(interaction, f"{player.mention}\n" + "\n".join(lines) + "\n\nRank, coins and stats are unchanged.",
+                        "ok", title="Player updated")
+        await utils.log_event(interaction.guild, f"✏️ {interaction.user.mention} edited {player.mention}: "
+                                                 + "; ".join(f"{label[k]} → {v if v not in (None, '') else '—'}" for k, v in new.items()))
 
     # ------------------------------------------------------------ store
     @app_commands.command(name="restock", description="Restock the store now (resets to the monthly amounts)")
