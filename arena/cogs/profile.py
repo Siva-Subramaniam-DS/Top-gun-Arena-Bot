@@ -11,7 +11,11 @@ from ..utils import ts
 
 STATUS_TEXT = {
     "pending": "waiting for accept",
+<<<<<<< Updated upstream
     "open": "open challenge: waiting for anyone to accept",
+=======
+    "open": "open challenge: waiting for requests (you pick who plays)",
+>>>>>>> Stashed changes
     "accepted": "live: winner submits `/result`",
     "submitted": "waiting for Judge",
     "judged": "waiting for Organizer",
@@ -108,20 +112,37 @@ class Profile(commands.Cog):
             description=(
                 f"**{E('challenge')} Challenges**\n"
                 f"`/challenge tier class opponent:@player` (+ map, bet, best-of…) sends a 1v1 to their DMs.\n"
+<<<<<<< Updated upstream
                 f"Leave `opponent` empty for an **open challenge**: anyone your rank or lower can accept it.\n"
                 f"**Challenge up, never down:** you can only challenge your rank or higher.\n"
+=======
+                f"Leave `opponent` empty for an **open challenge**: anyone can ask to take it, you **Approve** "
+                f"one or **Reject** (it stays open).\n"
+                f"**Coins only within one rank.** Further apart you can still play for rank, with no coins.\n"
+>>>>>>> Stashed changes
                 + (f"Challenges wait **{db.get_int(gid, 'challenge_expiry_minutes')} min** for an answer.\n"
                    if db.get_int(gid, 'challenge_expiry_minutes') else "Challenges don't expire: cancel yours any time before it's accepted.\n")
                 + f"**One match at a time**, one waiting challenge at a time. "
                 f"Max **{db.get_int(gid, 'pair_daily_limit')}** matches vs the same player per 24h.\n"
+<<<<<<< Updated upstream
                 f"On accept, a **private match room** opens for you two.\n\n"
                 f"**{E('judge')} Results**\n"
+=======
+                f"On accept, a **private match room** opens for you two. "
+                + ("No time limit: if you can't play, press **Cancel match** "
+                   f"(the other player agrees, or it's cancelled after {db.get_int(gid, 'cancel_wait_hours')}h).\n\n"
+                   if not db.get_int(gid, "result_timeout_hours") else
+                   f"Submit the result within **{db.get_int(gid, 'result_timeout_hours')}h**.\n\n")
+                + f"**{E('judge')} Results**\n"
+>>>>>>> Stashed changes
                 f"The winner submits `/result` in the room with 1–5 screenshots.\n"
                 f"A **Judge** confirms it, then an **Organizer** gives final approval.\n"
                 f"The loser can **Dispute** from DMs if it's wrong.\n\n"
                 f"**{E('war_coin')} Rewards**\n"
-                f"Each approved win pays **{db.get_int(gid, 'wc_per_win'):,} WC**. "
-                f"With `betting:` the winner also takes both bets.\n\n"
+                f"Every coin match has a bet (min **{db.get_int(gid, 'min_bet'):,} WC** each). The winner takes both"
+                + (f", plus **{db.get_int(gid, 'wc_per_win'):,} WC**" if db.get_int(gid, "wc_per_win") else "") + ".\n"
+                f"Below {db.get_int(gid, 'min_bet'):,} WC? You're topped back up, once every "
+                f"{db.get_int(gid, 'bailout_days')} days.\n\n"
                 f"**{E('rank_up')} Ranks** (highest first)\n{ranks}\n"
                 f"**{need} wins in a row** = rank up · **{need} losses in a row** = rank down.\n"
                 f"Immortal is earned only by winning.\n"

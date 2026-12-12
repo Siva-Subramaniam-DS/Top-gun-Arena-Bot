@@ -15,6 +15,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .. import config, db, ui, utils
+from ..buttons import btn, make_view
 from ..emojis import E, rank_label
 from ..services import transcript
 
@@ -82,10 +83,18 @@ def welcome_embed(m) -> discord.Embed:
                      f"**winner** submits the result **in this ticket**:\n`/result` with 1–5 screenshots."),
     )
     embed.add_field(name=f"{E('stats')} Match rules", value=ui.rules_text(m)[:1024], inline=False)
+    if m["no_coins"]:
+        embed.add_field(name=f"{E('dispute')} No coins", inline=False,
+                        value="Your ranks are more than one apart: this match counts for ranks, but nobody earns coins.")
     hours = db.get_int(m["guild_id"], "result_timeout_hours")
     if hours > 0 and m["accepted_at"]:
         due = m["accepted_at"] + hours * 3600
         embed.add_field(name=f"{E('pending')} Result deadline", value=f"{utils.ts(due, 'f')} ({utils.ts(due)})", inline=False)
+    else:
+        embed.add_field(name=f"{E('pending')} No time limit", inline=False,
+                        value="Can't find a time to play? Press **Cancel match** below. The other player agrees, "
+                              f"or after {db.get_int(m['guild_id'], 'cancel_wait_hours')}h it's cancelled anyway "
+                              "(unless they submit a win first).")
     embed.set_footer(text=f"{config.BOT_NAME} · everything here is saved in the transcript")
     return embed
 
@@ -141,7 +150,8 @@ async def open_room(client: discord.Client, m) -> discord.TextChannel | None:
     ping = " ".join([f"<@{m['challenger_id']}>", f"<@{m['opponent_id']}>"] + [f"<@&{rid}>" for rid in role_ids])
     try:
         await room.send(content=ping, embed=welcome_embed(m), allowed_mentions=discord.AllowedMentions(
-            users=True, roles=[discord.Object(rid) for rid in role_ids], everyone=False))
+            users=True, roles=[discord.Object(rid) for rid in role_ids], everyone=False),
+            view=make_view(btn("mc_cancel", m["id"], "Cancel match", discord.ButtonStyle.secondary, E("decline"))))
     except discord.HTTPException:
         pass
     return room

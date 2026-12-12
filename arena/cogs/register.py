@@ -25,7 +25,7 @@ from discord.ext import commands
 from .. import config, db, utils
 from ..buttons import ReasonModal, btn, handler, make_view
 from ..emojis import E, rank_label
-from ..services import leaderboard, reader
+from ..services import economy, leaderboard, reader
 from ..services.players import suggested_rank, sync_rank_role
 
 log = logging.getLogger("arena.register")
@@ -522,18 +522,34 @@ async def approve_registration(interaction: discord.Interaction, user_id: int):
     if cur.rowcount == 0:
         await utils.say(interaction, "This registration was already handled.", "error")
         return
+    start = db.get_int(guild.id, "min_bet")
+    if start > 0:  # starting coins: enough for one minimum bet (not counted as the weekly top-up)
+        with db.transaction() as c:
+            have = c.execute("SELECT coins FROM players WHERE guild_id=? AND user_id=?", (guild.id, user_id)).fetchone()["coins"]
+            if have < start:
+                economy.change_coins(c, guild.id, user_id, start - have, "starting_coins", actor_id=interaction.user.id)
     p = db.get_player(guild.id, user_id)
     await interaction.response.edit_message(embed=registration_card(p, user_id, "active", interaction.user.id), view=None)
     await sync_rank_role(guild, user_id, p["rank"])
     await utils.safe_dm(interaction.client, user_id, embed=discord.Embed(
         title=f"{E('arena_logo')} Welcome to {config.BOT_NAME}!",
         color=config.COLOR_OK,
+<<<<<<< Updated upstream
         description=(f"You've been placed in **{rank_label(p['rank'])}** in **{guild.name}**.\n\n"
                      f"• `/challenge` to start a 1v1 (same rank or higher), or leave `opponent` "
                      f"empty so anyone your rank or lower can accept\n"
                      f"• `/update-profile` if your in-game name, title or likes change\n"
                      f"• `/profile` for your stats · `/store` to spend War Coins\n"
                      f"• `/rules` for the full rules"),
+=======
+        description=(f"You've been placed in **{rank_label(p['rank'])}** in **{guild.name}**."
+                     + (f" You start with **{p['coins']:,} WC** for your first bet." if p["coins"] else "") + "\n\n"
+                     "• `/challenge` to fight a player, or leave `opponent` empty for an open challenge "
+                     "(you pick who takes it)\n"
+                     "• `/update-profile` if your in-game name, title or likes change\n"
+                     "• `/profile` for your stats · `/store` to spend War Coins\n"
+                     "• `/rules` for the full rules"),
+>>>>>>> Stashed changes
     ))
     await utils.log_event(guild, f"📝 Registration approved: <@{user_id}> as {rank_label(p['rank'])} by {interaction.user.mention}")
     await utils.post(guild, "ch_registration", allowed_mentions=discord.AllowedMentions(users=[discord.Object(user_id)]),

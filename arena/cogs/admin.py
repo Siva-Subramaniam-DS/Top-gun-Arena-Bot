@@ -12,7 +12,7 @@ from ..services import bets, economy, leaderboard, store
 from ..services import reader
 from ..services.players import remove_arena_roles, sync_rank_role
 from . import rooms
-from .challenge import close_dm, refresh_match_card
+from .challenge import close_dm, close_requests, drop_player_requests, refresh_match_card
 from .results import update_review_card
 
 RANK_CHOICES = [app_commands.Choice(name=config.RANKS[t]["name"], value=t) for t in sorted(config.RANKS, reverse=True)]
@@ -113,6 +113,7 @@ class Admin(commands.GroupCog, group_name="admin", group_description="Topgun Are
         m = db.get_match(match)
         await refresh_match_card(self.bot, match, view=None)
         await close_dm(self.bot, m, f"Voided by staff: {reason}")
+        await close_requests(self.bot, match, f"staff voided the challenge ({reason}).")
         if m["review_message_id"]:
             await update_review_card(self.bot, m)
         for uid in filter(None, (m["challenger_id"], m["opponent_id"])):
@@ -135,6 +136,9 @@ class Admin(commands.GroupCog, group_name="admin", group_description="Topgun Are
             db.add_event(mid, interaction.user.id, "voided", "Player unregistered")
             bets.refund(mid, interaction.user.id)  # the other player gets their stake back
             await rooms.ask_to_close(self.bot, db.get_match(mid), f"{E('decline')} Match voided: {player.mention} was unregistered.")
+            await refresh_match_card(self.bot, mid)
+            await close_requests(self.bot, mid, f"{player.mention} left the arena.")
+        await drop_player_requests(self.bot, interaction.guild_id, player.id, f"{player.mention} left the arena.")
         db.run("DELETE FROM players WHERE guild_id=? AND user_id=?", (interaction.guild_id, player.id))
         await utils.say(interaction, f"{player.mention} removed. They can `/register` again.", "ok")
         await remove_arena_roles(interaction.guild, player.id)

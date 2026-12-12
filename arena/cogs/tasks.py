@@ -1,5 +1,5 @@
 """Background jobs (every minute):
-challenge expiry, result-deadline reminders, closing stale matches, overdue-review alerts
+challenge expiry, unanswered "Cancel match" requests, result-deadline reminders, closing stale matches, overdue-review alerts
 for staff, monthly restock + announcement, daily backups, daily database cleanup."""
 import glob
 import logging
@@ -13,7 +13,7 @@ from .. import config, db, utils
 from ..emojis import E
 from ..services import bets, leaderboard, store
 from . import rooms
-from .challenge import close_dm, refresh_match_card
+from .challenge import cancel_live_match, close_dm, close_requests, refresh_match_card
 
 log = logging.getLogger("arena.tasks")
 BACKUP_DIR = "backups"
@@ -31,7 +31,7 @@ class Jobs(commands.Cog):
 
     @tasks.loop(minutes=1)
     async def tick(self):
-        for job in (self.expire_challenges, self.deadline_reminders, self.close_stale_matches,
+        for job in (self.expire_challenges, self.unanswered_cancels, self.deadline_reminders, self.close_stale_matches,
                     self.overdue_reviews, self.restock_all):
             try:
                 await job()
@@ -63,6 +63,10 @@ class Jobs(commands.Cog):
             m = db.get_match(r["id"])
             await refresh_match_card(self.bot, m["id"], view=None)
             await close_dm(self.bot, m, f"{E('pending')} This challenge expired.")
+<<<<<<< Updated upstream
+=======
+            await close_requests(self.bot, m["id"], "the challenge expired.")
+>>>>>>> Stashed changes
             if m["opponent_id"]:
                 to_challenger = f"Your challenge to <@{m['opponent_id']}> (Match #{m['id']}) expired."
                 public = f"<@{m['opponent_id']}> didn't answer <@{m['challenger_id']}>'s challenge in time."
@@ -74,6 +78,17 @@ class Jobs(commands.Cog):
             if guild is not None:
                 await utils.post(guild, "ch_deadline", embed=utils.notice(
                     public, "wait", title=f"{E('pending')} Challenge expired · Match #{m['id']}"))
+<<<<<<< Updated upstream
+=======
+
+    # ------------------------------------------------------------ "Cancel match" nobody answered
+    async def unanswered_cancels(self):
+        rows = db.all_("SELECT id, guild_id, cancel_req_at FROM matches WHERE status='accepted' AND cancel_req_by IS NOT NULL")
+        for r in rows:
+            hours = db.get_int(r["guild_id"], "cancel_wait_hours")
+            if hours > 0 and r["cancel_req_at"] < db.now() - hours * 3600:
+                await cancel_live_match(self.bot, r["id"], f"the other player didn't answer within {hours}h", None)
+>>>>>>> Stashed changes
 
     # ------------------------------------------------------------ "X hours left" reminder
     async def deadline_reminders(self):

@@ -57,9 +57,15 @@ STORE_ITEMS = {
 # ---------------------------------------------------------------- per-server settings
 # Every value here can be changed per server with /admin config
 DEFAULT_SETTINGS = {
+<<<<<<< Updated upstream
     "wc_per_win": 100,
     "challenge_expiry_minutes": 0,   # 0 = challenges never expire (cancel them with the Cancel button)
     "result_timeout_hours": 72,
+=======
+    "wc_per_win": 0,                 # extra War Coins the bot pays per approved win (0 = the winner only takes the bets)
+    "challenge_expiry_minutes": 0,   # 0 = challenges never expire (cancel them with the Cancel button)
+    "result_timeout_hours": 0,       # 0 = accepted matches never expire (players use the Cancel match button)
+>>>>>>> Stashed changes
     "pair_daily_limit": 2,
     "streak_to_move": 3,
     "price_vip": 1600,
@@ -72,7 +78,10 @@ DEFAULT_SETTINGS = {
     "likes_ascendant": 3000,
     "deadline_reminder_hours": 12,   # remind players this long before the result deadline
     "review_reminder_hours": 6,      # alert staff chat if a result waits this long for review
+    "min_bet": 50,                   # every coin match needs a bet of at least this (0 = bets are optional)
     "max_bet": 0,                    # most War Coins a player can bet on one challenge (0 = no limit)
+    "bailout_days": 7,               # a player below min_bet is topped up to min_bet at most once per this many days (0 = off)
+    "cancel_wait_hours": 24,         # "Cancel match": the other player has this long to answer before it goes through
     "keep_days": 7,                  # finished matches + coin history are deleted from the database after this
 }
 

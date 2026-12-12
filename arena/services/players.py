@@ -38,9 +38,13 @@ def next_rank_state(rank: int, streak: int, won: bool, need: int) -> tuple[int, 
     return rank, streak
 
 
-def can_challenge(challenger_rank: int, target_rank: int) -> bool:
-    """Challenge up, never down."""
-    return target_rank >= challenger_rank
+COIN_RANK_GAP = 1  # coins only between players at most this many ranks apart
+
+
+def coins_allowed(rank_a: int, rank_b: int) -> bool:
+    """Same rank or one rank apart: a coin match. Further apart: ranks still move, but no coins
+    (so higher ranks can't farm coins from Newbies)."""
+    return abs(rank_a - rank_b) <= COIN_RANK_GAP
 
 
 def progress_text(rank: int, streak: int, need: int) -> str:
@@ -57,10 +61,16 @@ def progress_text(rank: int, streak: int, need: int) -> str:
     return f"Win {need} in a row to rank up"
 
 
+<<<<<<< Updated upstream
 def accept_ranks(poster_rank: int) -> list[int]:
     """Ranks that may accept an open challenge: the poster's rank or lower
     (whoever accepts is challenging up, or at their own level)."""
     return [t for t in sorted(config.RANKS) if can_challenge(t, poster_rank)]
+=======
+def coin_ranks(rank: int) -> list[int]:
+    """Ranks that play this rank for coins (own rank and one above/below)."""
+    return [t for t in sorted(config.RANKS) if coins_allowed(t, rank)]
+>>>>>>> Stashed changes
 
 
 def _role(guild: discord.Guild, key: str) -> discord.Role | None:
