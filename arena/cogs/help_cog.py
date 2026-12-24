@@ -3,6 +3,7 @@
 Pages use this server's real settings (bets, prices, limits...) and its channels,
 and command names are clickable when Discord knows their ids.
 Topics with a file in arena/assets/help/<topic>.gif show it as a looping animation under the text.
+A server whose `help_gifs` setting names a sub-folder (e.g. topgun) gets that folder's version first.
 """
 import os
 
@@ -10,8 +11,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .. import config, db, utils
+from .. import brand, config, db, ladder, utils
 from ..emojis import E, rank_label
+from ..services import economy
+from ..services.players import coin_ranks
 from ..services.store import price
 
 HELP_TIMEOUT = 15 * 60
@@ -23,7 +26,7 @@ TOPICS = {
     "register":  ("Register", "stats", "Join with a screenshot of your profile"),
     "challenge": ("Challenge", "challenge", "Direct or open, requests, who plays for coins"),
     "results":   ("Match ticket & results", "judge", "Play, submit /result, review and disputes"),
-    "coins":     ("War Coins, bets & store", "war_coin", "Bets, starting coins, top-ups, store"),
+    "coins":     ("War Coins, bets & store", "war_coin", "Bets, /daily, /wallet, store"),
     "ranks":     ("Ranks & stats", "rank_up", "Rank up and down, profile, leaderboards"),
     "staff":     ("Staff guide", "pending", "Judges and Organizers: reviews, voids, /close, orders"),
     "admin":     ("Admin commands", "dispute", "/admin tools and settings"),
@@ -48,10 +51,24 @@ def _upto(items: list[str]) -> str:
     return " → ".join(items)
 
 
-def gif_file(topic: str) -> discord.File | None:
-    """The topic's animation, attached to the help message (None if this topic has no GIF)."""
+def _gif_path(topic: str, guild_id: int) -> str | None:
+    """The topic's animation, if it has one. The ranks animation shows the built-in ranks, so a
+    server with its own ladder doesn't get it."""
+    if topic == "ranks" and ladder.is_custom(guild_id):
+        return None
+    own = db.get_setting(guild_id, "help_gifs")
+    if isinstance(own, str) and own.isalnum():
+        path = os.path.join(GIF_DIR, own, f"{topic}.gif")
+        if os.path.isfile(path):
+            return path
     path = os.path.join(GIF_DIR, f"{topic}.gif")
-    return discord.File(path, filename=f"help-{topic}.gif") if os.path.isfile(path) else None
+    return path if os.path.isfile(path) else None
+
+
+def gif_file(topic: str, guild_id: int) -> discord.File | None:
+    """The topic's animation, attached to the help message (None if this topic has no GIF)."""
+    path = _gif_path(topic, guild_id)
+    return discord.File(path, filename=f"help-{topic}.gif") if path else None
 
 
 # ---------------------------------------------------------------- pages
@@ -61,11 +78,11 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
     s = lambda key: db.get_int(gid, key)  # noqa: E731
     arena = _chan(guild, "ch_arena", "the Arena channel")
     label, emoji, _ = TOPICS[topic]
-    embed = discord.Embed(title=f"{E(emoji)} {config.BOT_NAME} Help · {label}", color=config.COLOR_MAIN)
+    embed = discord.Embed(title=f"{E(emoji)} {brand.name()} Help · {label}", color=config.COLOR_MAIN)
 
     if topic == "start":
         embed.description = (
-            f"**{config.BOT_NAME}** is the 1v1 arena of this server. Fight other players, earn "
+            f"**{brand.name()}** is the 1v1 arena of this server. Fight other players, earn "
             f"{E('war_coin')} **War Coins**, climb the **ranks** and spend your coins in the **store**.\n\n"
             f"**Getting started**\n"
             f"**1.** {c('register')} with a screenshot of your in-game profile in "
@@ -75,7 +92,8 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"**4.** Play. The **winner** uses {c('result')} in the ticket with 1–5 screenshots.\n"
             f"**5.** A Judge and an Organizer check it. The **winner takes both bets**"
             + (f" plus **{s('wc_per_win'):,} WC**" if s("wc_per_win") else "") + ".\n\n"
-            "Nothing expires: if a match can't be played, either player presses **Cancel match**.\n"
+            "Nothing expires: if a match can't be played, either player presses **Cancel match** and an "
+            "Organizer confirms it.\n"
             "You need the **verified** role to play.\n"
             + (f"Use {c('profile')}, {c('store')}, {c('leaderboard')} and the other player commands in "
                f"{_chan(guild, 'ch_players', 'Players Chat')}.\n" if db.get_id(gid, "ch_players") else "")
@@ -85,6 +103,19 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"{E(e)} **{lbl}**: {desc}" for key, (lbl, e, desc) in TOPICS.items() if key != "start"))
 
     elif topic == "register":
+        top = ladder.top(gid)
+        if ladder.is_custom(gid):
+            placement = (f"**Your starting rank:** everyone starts at {rank_label(gid, 0)}. Staff can place you "
+                         f"higher when they approve you. {rank_label(gid, top)} can only be earned by winning.\n\n")
+        else:
+            placement = (
+                f"**Your starting rank** comes from your profile:\n"
+                f"{rank_label(gid, config.ASCENDANT)}: **Legend** title or {s('likes_ascendant'):,}+ likes\n"
+                f"{rank_label(gid, config.VETERAN)}: **Hero** title or {s('likes_veteran'):,}+ likes\n"
+                f"{rank_label(gid, config.AMATEUR)}: {s('likes_amateur'):,}+ likes\n"
+                f"{rank_label(gid, config.NEWBIE)}: everyone else\n"
+                f"{rank_label(gid, top)} can only be earned by winning. Staff can change your placement when "
+                f"they approve you.\n\n")
         embed.description = (
             f"**{c('register')} `screenshot:`** your **profile screen** (it must show your Player ID, title and likes).\n\n"
             f"**What happens**\n"
@@ -92,13 +123,8 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"• You see what it read: press **Confirm** if it's right, **Edit** to fix anything, or **Cancel**.\n"
             f"• If it can't read the image, press **Enter details** and type them yourself.\n"
             f"• Staff check your screenshot in Staff Chat and **approve** or **reject** you. You get a DM either way.\n\n"
-            f"**Your starting rank** comes from your profile:\n"
-            f"{rank_label(config.ASCENDANT)}: **Legend** title or {s('likes_ascendant'):,}+ likes\n"
-            f"{rank_label(config.VETERAN)}: **Hero** title or {s('likes_veteran'):,}+ likes\n"
-            f"{rank_label(config.AMATEUR)}: {s('likes_amateur'):,}+ likes\n"
-            f"{rank_label(config.NEWBIE)}: everyone else\n"
-            f"{rank_label(config.IMMORTAL)} can only be earned by winning.\n\n"
-            f"**Rules**\n"
+            + placement
+            + f"**Rules**\n"
             f"• One game account (Player ID) can only be registered **once**.\n"
             f"• You need the **verified** role.\n"
             f"• The bot reads up to 3 screenshots per player per hour. After that, type your details.\n"
@@ -138,14 +164,18 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"Ships: {_upto(config.SHIP_CATEGORIES)}\n"
             f"Equipment: {_upto(config.EQUIPMENT_CATEGORIES)}\n"
             "Example: `ship: +Ranked` = Dollars, Gold, Battle Pass and Ranked ships."))
+        top = ladder.top(gid)
+        mid = ladder.count(gid) // 2
+        mid_names = [ladder.name(gid, t) for t in sorted(coin_ranks(gid, mid), reverse=True)]
         embed.add_field(name="Example", inline=False, value=(
-            f"{rank_label(config.IMMORTAL)} posts an open challenge with a 100 WC bet.\n"
-            f"• An {rank_label(config.ASCENDANT)} requests: a **coin match**, winner takes 200 WC.\n"
-            f"• An {rank_label(config.AMATEUR)} requests: the poster sees **Levels not compatible for earning "
+            f"A {rank_label(gid, top)} posts an open challenge with a 100 WC bet.\n"
+            f"• A {rank_label(gid, top - 1)} requests: a **coin match**, winner takes 200 WC.\n"
+            f"• A {rank_label(gid, top - 2)} requests: the poster sees **Levels not compatible for earning "
             f"coins**. Approve = a rank-only match, no bet. Reject = the challenge stays open."))
         embed.add_field(name="Who you can fight", inline=False, value=(
-            f"{E('war_coin')} **Coins only within one rank:** a {rank_label(config.VETERAN)} plays Ascendant, Veteran "
-            f"and Amateur players for coins. Anyone further away can still play: ranks move, but **no coins and no "
+            f"{E('war_coin')} **Coins only within one rank:** a {rank_label(gid, mid)} plays "
+            f"{', '.join(mid_names[:-1])} and {mid_names[-1]} players for coins. "
+            f"Anyone further away can still play: ranks move, but **no coins and no "
             f"bet**. You're warned first (\"Levels not compatible for earning coins. Do you wish to continue?\").\n"
             f"{E('pending')} **One match at a time:** you can't send or accept a challenge while you're playing one. "
             "Results waiting for staff don't count.\n"
@@ -167,9 +197,12 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
                f"With no result, the match is closed with no coins paid and bets refunded.\n\n" if hours else
                "There's **no time limit** to play.\n\n")
             + f"**Can't play after all?**\n"
-            f"{E('decline')} Press **Cancel match** in the ticket (or on the challenge card). The other player presses "
-            f"**Agree to cancel**, or submits {c('result')} if they already won. With no answer it's cancelled "
-            f"after **{s('cancel_wait_hours')}h**. Bets are refunded and you're both free to play again.\n\n"
+            f"{E('decline')} Press **Cancel match** in the ticket (or on the challenge card) and say why, e.g. you "
+            f"don't want to play this opponent. The **Organizers** are pinged:\n"
+            f"• **Confirm cancel**: bets are refunded, the ticket closes (transcript saved), and the other player's "
+            f"challenge is **posted again** as an open challenge (you can't take it).\n"
+            f"• **Keep match**: it stays on. You can also take your request back.\n"
+            f"If the other player already won, they can still submit {c('result')}.\n\n"
             + f"**Review (2 steps)**\n"
             f"{E('judge')} **1. Judge** checks the screenshots: Confirm Winner, Other Player Won, or Reject.\n"
             f"{E('accept')} **2. Organizer** gives final approval. This must be a different person from the Judge.\n"
@@ -191,9 +224,11 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             + (f", plus **{s('wc_per_win'):,} WC** from the arena" if s("wc_per_win") else "") + ".\n"
             f"Coins only between players **within one rank** of each other. Further apart: no coins, no bet.\n"
             f"The coins leaderboard ranks **total earned**, so spending doesn't drop you.\n\n"
-            f"**Broke?**\n"
-            f"New players start with **{s('min_bet'):,} WC**. Drop below that and you're topped back up to "
-            f"**{s('min_bet'):,} WC**, at most once every **{s('bailout_days')} days**.\n\n"
+            f"**Broke? Use {c('daily')}**\n"
+            f"New players start with **{s('daily_coins'):,} WC**. Below **{economy.daily_floor(gid):,} WC** (too low to "
+            f"bet)? {c('daily')} gives you **{s('daily_coins'):,} WC** free, once every 24h. It doesn't work while you "
+            f"have enough to bet, or while a bet of yours is still in play.\n"
+            f"{c('wallet')} shows your balance, coins in play and your last 10 coin changes.\n\n"
             f"**Bets**\n"
             f"Pick the amount with `betting:` on {c('challenge')} (empty = the minimum). Both players bet the same.\n"
             f"• The bot **takes both bets when the challenge is accepted**, so you need the coins then.\n"
@@ -211,7 +246,7 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
     elif topic == "ranks":
         need = s("streak_to_move")
         embed.description = (
-            "**Ranks** (highest first)\n" + "\n".join(rank_label(t) for t in sorted(config.RANKS, reverse=True))
+            "**Ranks** (highest first)\n" + "\n".join(ladder.labels_desc(gid))
             + f"\n\n{E('rank_up')} **{need} wins in a row** = rank up\n"
             f"{E('rank_down')} **{need} losses in a row** = rank down\n"
             f"Your streak resets after every rank change. Rank-ups are announced, and your rank role updates automatically.\n"
@@ -228,7 +263,8 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
         embed.description = (
             f"**Registrations** (Judge or Organizer) in {_chan(guild, 'ch_staff', 'Staff Chat')}\n"
             f"Check the screenshot matches the details. 🤖 means read by the bot, ✏️ means changed by the player. "
-            f"Press **Approve** or **Reject** (with a reason).\n"
+            f"To place the player in another rank, pick it in **Change placement** (never the top rank), then "
+            f"press **Approve** or **Reject** (with a reason).\n"
             f"**Profile updates** ({c('update-profile')}) show **old → new** with the new screenshot. Approving "
             f"changes only name, clan, title and likes: never rank or coins.\n\n"
             f"**Results** in {_chan(guild, 'ch_review', 'Result Review')}\n"
@@ -238,8 +274,10 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"Disputes come back to stage 1 and are flagged in Staff Chat. Results waiting more than "
             f"{s('review_reminder_hours')}h ping staff.\n\n"
             f"**Live matches**\n"
-            f"Players cancel stuck matches themselves with **Cancel match** (the other agrees, or "
-            f"{s('cancel_wait_hours')}h pass). Use {c('admin void')} only for abandoned or disputed matches. "
+            f"A player who presses **Cancel match** pings the Organizers with a reason. **Confirm cancel** refunds the "
+            f"bets, closes the ticket with its transcript and re-posts the other player's challenge; **Keep match** "
+            f"keeps it on. You can't decide on your own match. Waiting over {s('review_reminder_hours')}h pings "
+            f"Organizers again. Use {c('admin void')} for abandoned or disputed matches. "
             f"Who takes an open challenge is the poster's call, not staff's.\n\n"
             f"**Closing match tickets** (Organizer)\n"
             f"Use {c('close')} in a finished room, or {c('close')} `match:<number>` anywhere. The match must be "
@@ -269,12 +307,17 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
     elif topic == "setup":
         embed.description = (
             f"For server admins (**Manage Server**).\n\n"
-            f"{c('setup roles')}: Judge, Organizer, Server Owner, verified, unverified and the **player** role "
-            f"(given to every approved player, e.g. Arena Warrior)\n"
-            f"{c('setup rank-roles')}: a Discord role per rank (the bot's role must be **above** them)\n"
+            f"{c('setup role-setup')}: **every role in one go**, with a check of what's missing. Staff, verified, "
+            f"unverified, the **player** role (e.g. Arena Warrior) and **rank_1 … rank_7**: your own ladder of 3–7 "
+            f"ranks, top rank first, named after the roles. Also your **arena_name**, **logo** (shown on every card and "
+            f"as the bot's avatar here) and **timezone**\n"
+            f"{c('setup reset-ranks')}: go back to the built-in five ranks\n"
+            f"{c('setup roles')}: only the staff, verification and player roles\n"
+            f"{c('setup rank-roles')}: a Discord role per built-in rank (the bot's role must be **above** them)\n"
             f"{c('setup sync-roles')}: give every registered player their rank role and player role now\n"
             f"{c('setup channels')}: pick the arena channels, **players_chat** and the **ticket_category**\n"
             f"{c('setup clear-channel')}: unset one channel\n"
+            f"{c('setup channel-access')}: let the verified role use the player channels and read the result channels\n"
             f"{c('setup post-leaderboard')}: post the live Top 10 boards again\n"
             f"{c('setup view')}: check everything is set\n\n"
             f"**Required:** Result Review and Results channels, plus Judge and Organizer roles.\n"
@@ -289,6 +332,7 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"{c('register')} join the arena\n{c('update-profile')} new name / title / likes\n"
             f"{c('challenge')} start a 1v1 (direct or open)\n{c('result')} submit your win\n"
             f"{c('matches')} your open matches\n{c('profile')} stats\n{c('history')} recent matches\n"
+            f"{c('wallet')} coins + coin history\n{c('daily')} free coins when you're broke\n"
             f"{c('leaderboard')} Top 10\n{c('store')} store stock\n{c('redeem')} buy an item\n"
             f"{c('rules')} short rules\n{c('help')} this guide"))
         embed.add_field(name="Organizers", inline=False, value=(
@@ -296,17 +340,20 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"{c('admin coins')} {c('admin setrank')} {c('admin ban')} {c('admin unban')} {c('admin void')} "
             f"{c('admin unregister')} {c('admin edit-player')} {c('admin restock')} {c('admin stock')} {c('admin config')} {c('admin backup')}"))
         embed.add_field(name="Server admins", inline=False, value=(
-            f"{c('setup roles')} {c('setup rank-roles')} {c('setup sync-roles')} {c('setup channels')} {c('setup clear-channel')} "
+            f"{c('setup role-setup')} {c('setup roles')} {c('setup rank-roles')} {c('setup reset-ranks')} "
+            f"{c('setup sync-roles')} {c('setup channels')} {c('setup clear-channel')} "
             f"{c('setup view')} {c('setup post-leaderboard')}"))
         embed.add_field(name="Buttons", inline=False, value=(
             "**Accept / Decline / Cancel** on challenges · **Request to fight** and **Approve / Reject** on open "
-            "challenges · **Cancel match / Agree to cancel** in tickets · **Dispute** in the loser's DM · "
-            "Judge / Organizer review buttons · **Approve / Reject** registrations and profile updates · "
+            "challenges · **Cancel match** in tickets, then **Confirm cancel / Keep match** (Organizer) · **Dispute** in the loser's DM · "
+            "Judge / Organizer review buttons · **Approve / Reject** and **Change placement** on registrations · "
+            "**Approve / Reject** profile updates · **Sync roles now** on the role check · "
             "**Delivered / Refund** orders"))
 
-    if os.path.isfile(os.path.join(GIF_DIR, f"{topic}.gif")):
+    if _gif_path(topic, gid):
         embed.set_image(url=f"attachment://help-{topic}.gif")
-    embed.set_footer(text=f"{config.BOT_NAME} · use the menu below to switch topics")
+    brand.thumbnail(embed, gid)
+    brand.footer(embed, "use the menu below to switch topics", guild_id=gid)
     return embed
 
 
@@ -324,6 +371,7 @@ class HelpView(discord.ui.View):
         self.add_item(self.select)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        brand.use(interaction.guild_id)
         if interaction.user.id != self.owner_id:
             await utils.say(interaction, f"This menu belongs to <@{self.owner_id}>. Use `/help` to open your own.",
                             "error", allowed_mentions=discord.AllowedMentions.none())
@@ -335,8 +383,12 @@ class HelpView(discord.ui.View):
         for opt in self.select.options:
             opt.default = opt.value == topic
         await interaction.response.defer()  # uploading the GIF can take a moment
-        gif = gif_file(topic)
-        await interaction.edit_original_response(embed=page(topic, interaction.guild, interaction.client), view=self,
+        guild_id = interaction.guild_id
+        assert guild_id is not None
+        guild = interaction.guild
+        assert guild is not None
+        gif = gif_file(topic, guild_id)
+        await interaction.edit_original_response(embed=page(topic, guild, interaction.client), view=self,
                                                  attachments=[gif] if gif else [])
 
     async def on_timeout(self):
@@ -360,16 +412,24 @@ class Help(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @app_commands.command(name="help", description="How to use Topgun Arena: every feature explained")
+    @app_commands.command(name="help", description="How to use the arena: every feature explained")
     @app_commands.guild_only()
     @app_commands.describe(topic="Jump straight to a topic")
     @app_commands.choices(topic=[app_commands.Choice(name=lbl, value=key) for key, (lbl, _, _) in TOPICS.items()])
     async def help(self, interaction: discord.Interaction, topic: app_commands.Choice[str] | None = None):
         key = topic.value if topic else "start"
         view = HelpView(interaction.user.id, key)
-        gif = gif_file(key)
-        extra = {"file": gif} if gif else {}
-        await interaction.response.send_message(embed=page(key, interaction.guild, interaction.client), view=view, **extra)
+        guild = interaction.guild
+        assert guild is not None
+        guild_id = interaction.guild_id
+        assert guild_id is not None
+        gif = gif_file(key, guild_id)
+        if gif:
+            await interaction.response.send_message(
+                embed=page(key, guild, interaction.client), view=view, file=gif
+            )
+        else:
+            await interaction.response.send_message(embed=page(key, guild, interaction.client), view=view)
         view.message = await interaction.original_response()
 
 

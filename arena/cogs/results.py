@@ -12,7 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .. import config, db, ui, utils
+from .. import config, db, ladder, ui, utils
 from ..buttons import ReasonModal, btn, handler, make_view
 from ..emojis import E, coins, rank_label
 from ..services import bets, economy, leaderboard
@@ -135,7 +135,8 @@ class Results(commands.Cog):
         cur = db.run(
             "UPDATE matches SET status='submitted', winner_id=?, loser_id=?, submitted_by=?, submitted_at=?, "
             "disputed=0, dispute_reason=NULL, judge_id=NULL, judged_at=NULL, reject_reason=NULL, staff_reminded=NULL, "
-            "cancel_req_by=NULL, cancel_req_at=NULL, cancel_reason=NULL "
+            "cancel_req_by=NULL, cancel_req_at=NULL, cancel_reason=NULL, cancel_note_channel_id=NULL, "
+            "cancel_note_message_id=NULL, cancel_reminded=NULL "
             "WHERE id=? AND status='accepted'",
             (winner_id, loser_id, winner_id, db.now(), match),
         )
@@ -144,6 +145,8 @@ class Results(commands.Cog):
             return
         if m["cancel_req_by"]:
             db.add_event(match, winner_id, "cancel_dropped", "A result was submitted")
+            await rooms.close_cancel_note(interaction.client, m, f"{E('judge')} <@{winner_id}> submitted a result, "
+                                                                 "so the cancel request was dropped.")
         m = db.get_match(match)
 
         try:
@@ -321,9 +324,10 @@ async def approve(interaction: discord.Interaction, match_id: int):
     await interaction.response.edit_message(embed=ui.review_card(m, len(interaction.message.attachments)), view=None)
     w, lo = summary["winner"], summary["loser"]
     db.add_event(match_id, interaction.user.id, "approved",
-                 f"+{summary['coins'] + summary['bet']} WC to {w['id']}; ranks {config.RANKS[w['old_rank']]['name']}->"
-                 f"{config.RANKS[w['new_rank']]['name']} / {config.RANKS[lo['old_rank']]['name']}->"
-                 f"{config.RANKS[lo['new_rank']]['name']}")
+                 f"+{ui.winner_gain(summary)} WC to {w['id']} (balance {w['balance']}), -{summary['bet']} WC from "
+                 f"{lo['id']} (balance {lo['balance']}); ranks "
+                 f"{ladder.name(m['guild_id'], w['old_rank'])}->{ladder.name(m['guild_id'], w['new_rank'])} / "
+                 f"{ladder.name(m['guild_id'], lo['old_rank'])}->{ladder.name(m['guild_id'], lo['new_rank'])}")
     await finalize(interaction.client, interaction.guild, m, summary, interaction.message)
     await rooms.ask_to_close(interaction.client, m, f"{E('trophy')} <@{m['winner_id']}> won! The result is approved.")
 
@@ -342,8 +346,9 @@ def apply_approval(match_id: int, approver_id: int) -> dict | None:
         if w is None or lo is None:
             raise RuntimeError(f"Player missing for match {match_id}")
 
-        w_rank, w_streak = next_rank_state(w["rank"], w["streak"], True, need)
-        l_rank, l_streak = next_rank_state(lo["rank"], lo["streak"], False, need)
+        top = ladder.top(gid)
+        w_rank, w_streak = next_rank_state(w["rank"], w["streak"], True, need, top)
+        l_rank, l_streak = next_rank_state(lo["rank"], lo["streak"], False, need, top)
         raw_win_streak = w["streak"] + 1 if w["streak"] > 0 else 1
 
         c.execute("UPDATE players SET wins=wins+1, rank=?, streak=?, best_streak=MAX(best_streak, ?) "
@@ -356,7 +361,8 @@ def apply_approval(match_id: int, approver_id: int) -> dict | None:
         bet_won = bets.pay_winner(c, m, approver_id)
         balance = c.execute("SELECT coins FROM players WHERE guild_id=? AND user_id=?",
                             (gid, w["user_id"])).fetchone()["coins"]
-        topped_up = economy.bailout(c, gid, lo["user_id"])  # loser went broke: back to min_bet (once a week)
+        l_balance = c.execute("SELECT coins FROM players WHERE guild_id=? AND user_id=?",
+                              (gid, lo["user_id"])).fetchone()["coins"]
         c.execute("UPDATE matches SET status='approved', approver_id=?, approved_at=?, coins_awarded=? WHERE id=?",
                   (approver_id, db.now(), reward, match_id))
 
@@ -364,9 +370,8 @@ def apply_approval(match_id: int, approver_id: int) -> dict | None:
         "coins": reward,
         "bet": bet_won,
         "no_coins": bool(m["no_coins"]),
-        "topped_up": topped_up,
         "winner": {"id": w["user_id"], "old_rank": w["rank"], "new_rank": w_rank, "streak": w_streak, "balance": balance},
-        "loser": {"id": lo["user_id"], "old_rank": lo["rank"], "new_rank": l_rank, "streak": l_streak},
+        "loser": {"id": lo["user_id"], "old_rank": lo["rank"], "new_rank": l_rank, "streak": l_streak, "balance": l_balance},
     }
 
 
@@ -416,30 +421,29 @@ async def finalize(client: discord.Client, guild: discord.Guild, m, summary: dic
             await sync_rank_role(guild, p["id"], p["new_rank"])
             if announce is not None:
                 try:
-                    await announce.send(embed=ui.rank_change_announcement(p["id"], p["old_rank"], p["new_rank"]))
+                    await announce.send(embed=ui.rank_change_announcement(guild.id, p["id"], p["old_rank"], p["new_rank"]))
                 except discord.HTTPException:
                     pass
 
     # 4) DMs
     w, lo = summary["winner"], summary["loser"]
-    won = summary["coins"] + summary.get("bet", 0)
+    won = ui.winner_gain(summary)
     w_text = f"You beat <@{lo['id']}> in Match **#{mid}**!\n"
     if summary.get("no_coins"):
         w_text += f"{E('war_coin')} No coins (ranks more than one apart) · balance {coins(w['balance'])}"
     else:
         w_text += f"{E('war_coin')} +{won:,} WC · balance {coins(w['balance'])}"
     if w["new_rank"] > w["old_rank"]:
-        w_text += f"\n{E('rank_up')} **Rank up!** You're now {rank_label(w['new_rank'])}"
+        w_text += f"\n{E('rank_up')} **Rank up!** You're now {rank_label(guild.id, w['new_rank'])}"
     await utils.safe_dm(client, w["id"], embed=discord.Embed(
         title=f"{E('trophy')} Victory approved!", color=config.COLOR_OK, description=w_text))
     l_text = f"Your loss to <@{w['id']}> in Match **#{mid}** was approved."
     if summary.get("bet"):
-        l_text += f"\n{E('war_coin')} Your {summary['bet']:,} WC bet went to the winner."
-    if summary.get("topped_up"):
-        l_text += (f"\n{E('war_coin')} You were low on coins, so you got **{summary['topped_up']:,} WC** free to keep "
-                   f"playing (once every {db.get_int(guild.id, 'bailout_days')} days).")
+        l_text += f"\n{E('war_coin')} Your {summary['bet']:,} WC bet went to the winner · balance {coins(lo['balance'])}"
+    if hint := economy.daily_hint(guild.id, lo["id"]):
+        l_text += f"\n{E('war_coin')} Low on coins? {hint}"
     if lo["new_rank"] < lo["old_rank"]:
-        l_text += f"\n{E('rank_down')} You dropped to {rank_label(lo['new_rank'])}. Win {db.get_int(guild.id, 'streak_to_move')} in a row to climb back!"
+        l_text += f"\n{E('rank_down')} You dropped to {rank_label(guild.id, lo['new_rank'])}. Win {db.get_int(guild.id, 'streak_to_move')} in a row to climb back!"
     await utils.safe_dm(client, lo["id"], embed=discord.Embed(
         title=f"{E('loss')} Match result", color=config.COLOR_BAD, description=l_text))
 

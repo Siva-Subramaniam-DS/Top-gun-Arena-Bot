@@ -3,7 +3,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .. import config, db, utils
+from .. import brand, config, db, utils
 from ..buttons import ReasonModal, btn, handler, make_view
 from ..emojis import E, coins
 from ..services import economy, leaderboard, store
@@ -24,7 +24,7 @@ def order_card(o, state_note: str | None = None) -> discord.Embed:
               "delivered": f"{E('accept')} Delivered by <@{o['handled_by']}>",
               "refunded": f"{E('decline')} Refunded by <@{o['handled_by']}>"}[o["status"]]
     embed.description = status + (f"\n{state_note}" if state_note else "")
-    embed.set_footer(text=config.BOT_NAME)
+    brand.footer(embed)
     return embed
 
 
@@ -41,7 +41,7 @@ class Store(commands.Cog):
         gid = interaction.guild_id
         store.restock_if_new_month(gid)
         p = db.get_player(gid, interaction.user.id)
-        embed = discord.Embed(title=f"{E('store')} {config.BOT_NAME} Store", color=config.COLOR_MAIN,
+        embed = discord.Embed(title=f"{E('store')} {brand.name()} Store", color=config.COLOR_MAIN,
                               description="Spend your War Coins on real in-game rewards.\n"
                                           "Limited stock, first come first served. Restocks on the 1st of every month.")
         for key, item in config.STORE_ITEMS.items():
@@ -51,7 +51,7 @@ class Store(commands.Cog):
                             value=f"{coins(store.price(gid, key))}\n{stock}", inline=True)
         if p is not None and p["status"] == "active":
             embed.add_field(name="Your balance", value=coins(p["coins"]), inline=False)
-        embed.set_footer(text=f"{config.BOT_NAME} · buy with /redeem · limit "
+        brand.footer(embed, "buy with /redeem · limit "
                               f"{db.get_int(gid, 'redeem_limit_per_month')} per player per month")
         await interaction.response.send_message(embed=embed)
 

@@ -1,4 +1,4 @@
-"""Topgun Arena: start the bot with `python main.py`."""
+"""Arena Bot: start the bot with `python main.py`."""
 import logging
 import sys
 
@@ -6,14 +6,15 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from arena import config, db, emojis, utils
-from arena.buttons import ArenaButton
+from arena import brand, config, db, emojis, utils
+from arena.buttons import ArenaButton, ArenaSelect
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("arena")
 
 COGS = [
     "arena.cogs.setup_cog",
+    "arena.cogs.guilds",
     "arena.cogs.register",
     "arena.cogs.challenge",
     "arena.cogs.results",
@@ -26,15 +27,23 @@ COGS = [
 ]
 
 
+class ArenaTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        brand.use(interaction.guild_id)  # footers and times follow the server the command is used in
+        return True
+
+
 class ArenaBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()  # no privileged intents needed
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, help_command=None,
-                         activity=discord.Game(name="/challenge · Topgun Arena"))
+                         tree_cls=ArenaTree, activity=discord.Game(name="/challenge · /help"))
+        self._prepared = False
 
     async def setup_hook(self):
         db.connect()
-        self.add_dynamic_items(ArenaButton)  # buttons keep working after restarts
+        brand.bind(self)
+        self.add_dynamic_items(ArenaButton, ArenaSelect)  # buttons and menus keep working after restarts
         for cog in COGS:
             await self.load_extension(cog)
         self.tree.on_error = self.on_app_command_error
@@ -43,7 +52,10 @@ class ArenaBot(commands.Bot):
         log.info("Synced %d slash commands", len(synced))
 
     async def on_ready(self):
-        await emojis.load(self)
+        if not self._prepared:  # on_ready runs again after every reconnect
+            self._prepared = True
+            await emojis.load(self)
+            await self.get_cog("Guilds").prepare_all()
         log.info("Logged in as %s (%s) in %d server(s)", self.user, self.user.id, len(self.guilds))
 
     async def on_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
@@ -52,12 +64,8 @@ class ArenaBot(commands.Bot):
         name = interaction.command.qualified_name if interaction.command else "?"
         log.exception("Command %s failed", name, exc_info=error)
         await utils.log_error(interaction.guild, f"/{name}", getattr(error, "original", error))
-        msg = "Something went wrong. Please try again or contact staff."
         try:
-            if interaction.response.is_done():
-                await utils.say(interaction, msg, "error")
-            else:
-                await utils.say(interaction, msg, "error")
+            await utils.say(interaction, "Something went wrong. Please try again or contact staff.", "error")
         except discord.HTTPException:
             pass
 

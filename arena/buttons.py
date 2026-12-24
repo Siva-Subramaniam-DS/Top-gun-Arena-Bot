@@ -8,12 +8,14 @@ from typing import Awaitable, Callable
 
 import discord
 
-from . import utils
+from . import brand, utils
 
 log = logging.getLogger("arena.buttons")
 
 Handler = Callable[[discord.Interaction, int], Awaitable[None]]
 HANDLERS: dict[str, Handler] = {}
+SelectHandler = Callable[[discord.Interaction, int, str], Awaitable[None]]
+SELECT_HANDLERS: dict[str, SelectHandler] = {}
 
 
 def handler(action: str):
@@ -40,6 +42,7 @@ class ArenaButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ta:(?P<a
         return cls(match["action"], int(match["id"]), label=item.label, style=item.style, emoji=item.emoji)
 
     async def callback(self, interaction: discord.Interaction) -> None:
+        brand.use(interaction.guild_id)
         func = HANDLERS.get(self.action)
         if func is None:
             await utils.say(interaction, "This button is no longer active.", "error")
@@ -56,7 +59,46 @@ class ArenaButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ta:(?P<a
                 await utils.say(interaction, msg, "error")
 
 
-def make_view(*buttons: ArenaButton) -> discord.ui.View:
+def select_handler(action: str):
+    """Register the function that runs when someone picks an option in a  ts:<action>:<id>  dropdown."""
+    def deco(func: SelectHandler) -> SelectHandler:
+        SELECT_HANDLERS[action] = func
+        return func
+    return deco
+
+
+class ArenaSelect(discord.ui.DynamicItem[discord.ui.Select], template=r"ts:(?P<action>[a-z_]+):(?P<id>\d+)"):
+    """A dropdown that keeps working after restarts, like ArenaButton (custom_id  ts:<action>:<id>)."""
+
+    def __init__(self, action: str, target_id: int, options: list[discord.SelectOption], *,
+                 placeholder: str | None = None):
+        super().__init__(
+            discord.ui.Select(custom_id=f"ts:{action}:{target_id}", options=options, placeholder=placeholder,
+                              min_values=1, max_values=1)
+        )
+        self.action = action
+        self.target_id = target_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Select, match):
+        return cls(match["action"], int(match["id"]), item.options, placeholder=item.placeholder)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        brand.use(interaction.guild_id)
+        func = SELECT_HANDLERS.get(self.action)
+        values = (interaction.data or {}).get("values") or []
+        if func is None or not values:
+            await utils.say(interaction, "This menu is no longer active.", "error")
+            return
+        try:
+            await func(interaction, self.target_id, values[0])
+        except Exception as exc:
+            log.exception("Select %s:%s failed", self.action, self.target_id)
+            await utils.log_error(interaction.guild, f"menu {self.action} #{self.target_id}", exc)
+            await utils.say(interaction, "Something went wrong. Please try again or contact staff.", "error")
+
+
+def make_view(*buttons: discord.ui.Item) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     for button in buttons:
         view.add_item(button)
@@ -81,6 +123,7 @@ class ReasonModal(discord.ui.Modal):
         self.add_item(self.reason)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        brand.use(interaction.guild_id)
         await self.on_done(interaction, str(self.reason.value).strip())
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:

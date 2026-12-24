@@ -22,8 +22,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .. import config, db, utils
-from ..buttons import ReasonModal, btn, handler, make_view
+from .. import brand, config, db, ladder, utils
+from ..buttons import ArenaSelect, ReasonModal, btn, handler, make_view, select_handler
 from ..emojis import E, rank_label
 from ..services import economy, leaderboard, reader
 from ..services.players import suggested_rank, sync_rank_role
@@ -129,7 +129,7 @@ def update_preview_embed(d: Draft) -> discord.Embed:
             value = f"{_shown(key, new)} (no change)"
         embed.add_field(name=UPDATE_LABEL[key], value=value, inline=True)
     embed.add_field(name="Stays the same", value="Your rank, War Coins, record and history.", inline=False)
-    embed.set_footer(text=f"{config.BOT_NAME} · 🤖 read from screenshot · ✏️ edited by you · expires in {DRAFT_MINUTES} min")
+    brand.footer(embed, f"🤖 read from screenshot · ✏️ edited by you · expires in {DRAFT_MINUTES} min")
     return embed
 
 
@@ -159,11 +159,11 @@ def preview_embed(d: Draft) -> discord.Embed:
     embed.add_field(name="Likes", value=val("likes", f"{v['likes']:,}" if v["likes"] is not None else ""), inline=True)
     if d.complete:
         rank = suggested_rank(d.guild_id, v["title"], v["likes"])
-        embed.add_field(name="Placement", value=rank_label(rank), inline=True)
+        embed.add_field(name="Placement", value=rank_label(d.guild_id, rank), inline=True)
     warns = d.warnings()
     if warns:
         embed.add_field(name=f"{E('dispute')} Please check", value="\n".join(f"• {w}" for w in warns), inline=False)
-    embed.set_footer(text=f"{config.BOT_NAME} · 🤖 read from screenshot · ✏️ edited by you · ⌨️ typed by you · "
+    brand.footer(embed, "🤖 read from screenshot · ✏️ edited by you · ⌨️ typed by you · "
                           f"expires in {DRAFT_MINUTES} min")
     return embed
 
@@ -201,7 +201,7 @@ def registration_card(p, member_id: int, state: str, staff_id: int | None = None
     embed.add_field(name="Player ID", value=f"`{p['ingame_id']}`", inline=True)
     embed.add_field(name="Title", value=p["title"] or "No title", inline=True)
     embed.add_field(name="Likes", value=f"{p['likes']:,}", inline=True)
-    embed.add_field(name="Placement", value=rank_label(p["rank"]), inline=True)
+    embed.add_field(name="Placement", value=rank_label(p["guild_id"], p["rank"]), inline=True)
     source = _source_text(p)
     if source:
         embed.add_field(name="How the details were filled", value=source, inline=False)
@@ -211,7 +211,8 @@ def registration_card(p, member_id: int, state: str, staff_id: int | None = None
         embed.description = f"{E('accept')} Approved by <@{staff_id}>"
     else:
         embed.description = f"{E('decline')} Rejected by <@{staff_id}>" + (f"\nReason: {reason}" if reason else "")
-    embed.set_footer(text=f"{config.BOT_NAME} · use /admin setrank to change placement after approval")
+    brand.footer(embed, "pick another placement in the menu before approving, "
+                          "or use /admin setrank later")
     return embed
 
 
@@ -236,6 +237,7 @@ class DetailsModal(discord.ui.Modal):
                 self.add_item(item)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        brand.use(self.draft.guild_id)
         d = _get_draft(interaction, self.draft)
         if d is None:
             await utils.say(interaction, f"This screen expired. Run `{self.draft.command}` again.", "error")
@@ -293,6 +295,7 @@ class PreviewView(discord.ui.View):
         return b
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        brand.use(self.draft.guild_id)
         if interaction.user.id != self.draft.user_id:
             await utils.say(interaction, "This isn't yours.", "error")
             return False
@@ -323,7 +326,7 @@ class Register(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @app_commands.command(name="register", description="Join Topgun Arena with a screenshot of your in-game profile")
+    @app_commands.command(name="register", description="Join the arena with a screenshot of your in-game profile")
     @app_commands.guild_only()
     @app_commands.describe(screenshot="Screenshot of your profile screen (shows Player ID, title and likes)")
     async def register(self, interaction: discord.Interaction, screenshot: discord.Attachment):
@@ -334,8 +337,8 @@ class Register(commands.Cog):
         if err := _already_registered(guild.id, interaction.user.id):
             await utils.say(interaction, err[0], err[1])
             return
-        if utils.guild_channel(guild, "ch_staff") is None:
-            await utils.say(interaction, "The arena isn't set up yet. Ask an admin to run `/setup channels`.", "error")
+        if err := utils.not_ready_text(guild):
+            await utils.say(interaction, err, "error")
             return
         if err := _image_error(guild, screenshot):
             await utils.say(interaction, err, "error")
@@ -360,8 +363,8 @@ class Register(commands.Cog):
         if err := _update_blocked(guild.id, interaction.user.id):
             await utils.say(interaction, err[0], err[1])
             return
-        if utils.guild_channel(guild, "ch_staff") is None:
-            await utils.say(interaction, "The arena isn't set up yet. Ask an admin to run `/setup channels`.", "error")
+        if err := utils.not_ready_text(guild):
+            await utils.say(interaction, err, "error")
             return
         if err := _image_error(guild, screenshot):
             await utils.say(interaction, err, "error")
@@ -399,6 +402,8 @@ async def _read_screenshot(d: Draft, screenshot: discord.Attachment) -> None:
         d.note = "Automatic reading isn't turned on."
     elif not _ai_allowed(d.user_id):
         d.note = f"You've used automatic reading {AI_READS_PER_HOUR} times this hour."
+    elif not reader.take_daily_read(d.guild_id):
+        d.note = "This server has used all of today's automatic screenshot reads. Please type your details."
     else:
         AI_USAGE.setdefault(d.user_id, []).append(time.time())
         read = await reader.read_profile(d.image, mime)
@@ -485,10 +490,7 @@ async def submit(interaction: discord.Interaction, d: Draft) -> None:
          rank, reg_source, db.now()),
     )
     p = db.get_player(d.guild_id, d.user_id)
-    view = make_view(
-        btn("reg_ok", d.user_id, f"Approve as {config.RANKS[rank]['name']}", discord.ButtonStyle.success, E("accept")),
-        btn("reg_no", d.user_id, "Reject", discord.ButtonStyle.danger, E("decline")),
-    )
+    view = review_view(d.guild_id, d.user_id, rank)
     try:
         msg = await staff.send(embed=registration_card(p, d.user_id, "pending"),
                                file=discord.File(io.BytesIO(d.image), filename=d.filename), view=view)
@@ -501,13 +503,58 @@ async def submit(interaction: discord.Interaction, d: Draft) -> None:
            (staff.id, msg.id, d.guild_id, d.user_id))
     DRAFTS.pop((d.guild_id, d.user_id), None)
     await interaction.edit_original_response(embed=utils.notice(
-        f"Suggested placement: **{rank_label(rank)}**.\nStaff will check your screenshot. "
+        f"Suggested placement: **{rank_label(d.guild_id, rank)}**.\nStaff will check your screenshot. "
         "You'll get a DM when you're approved.", "ok", title=f"{E('accept')} Registration sent!"))
     await utils.log_event(guild, f"📝 Registration submitted: <@{d.user_id}> · ID `{v['player_id']}` · "
                                  f"{v['title']} · {v['likes']:,} likes")
 
 
 # ---------------------------------------------------------------- staff buttons
+def _option_emoji(value: str):
+    try:
+        return discord.PartialEmoji.from_str(value) if value else None
+    except Exception:
+        return None
+
+
+def review_view(guild_id: int, user_id: int, rank: int) -> discord.ui.View:
+    """Approve / Reject, plus a menu to place the player in another rank (never the top one: that's won)."""
+    options = [discord.SelectOption(label=ladder.name(guild_id, t)[:100], value=str(t), default=t == rank,
+                                    emoji=_option_emoji(E(ladder.get(guild_id, t).emoji)))
+               for t in reversed(ladder.placement_ranks(guild_id))]
+    return make_view(
+        btn("reg_ok", user_id, f"Approve as {ladder.name(guild_id, rank)}"[:80], discord.ButtonStyle.success, E("accept")),
+        btn("reg_no", user_id, "Reject", discord.ButtonStyle.danger, E("decline")),
+        ArenaSelect("reg_rank", user_id, options, placeholder="Change placement…"),
+    )
+
+
+@select_handler("reg_rank")
+async def change_placement(interaction: discord.Interaction, user_id: int, value: str):
+    guild = interaction.guild
+    if guild is None or not utils.is_staff(interaction.user, guild.id):
+        await utils.say(interaction, "Only Judges or Organizers can review registrations.", "error")
+        return
+    try:
+        tier = int(value)
+    except ValueError:
+        tier = -1
+    if tier not in ladder.placement_ranks(guild.id):
+        await utils.say(interaction, f"The top rank ({ladder.name(guild.id, ladder.top(guild.id))}) can only be won.", "error")
+        return
+    before = db.get_player(guild.id, user_id)
+    cur = db.run("UPDATE players SET rank=? WHERE guild_id=? AND user_id=? AND status='pending'", (tier, guild.id, user_id))
+    if cur.rowcount == 0:
+        await utils.say(interaction, "This registration was already handled.", "error")
+        return
+    p = db.get_player(guild.id, user_id)
+    await interaction.response.edit_message(embed=registration_card(p, user_id, "pending"),
+                                            view=review_view(guild.id, user_id, tier))
+    if before and before["rank"] != tier:
+        await utils.log_event(guild, f"📝 {interaction.user.mention} changed <@{user_id}>'s placement: "
+                                     f"{rank_label(guild.id, before['rank'])} → {rank_label(guild.id, tier)}")
+
+
 @handler("reg_ok")
 async def approve_registration(interaction: discord.Interaction, user_id: int):
     guild = interaction.guild
@@ -522,8 +569,8 @@ async def approve_registration(interaction: discord.Interaction, user_id: int):
     if cur.rowcount == 0:
         await utils.say(interaction, "This registration was already handled.", "error")
         return
-    start = db.get_int(guild.id, "min_bet")
-    if start > 0:  # starting coins: enough for one minimum bet (not counted as the weekly top-up)
+    start = db.get_int(guild.id, "daily_coins")
+    if start > 0:  # starting coins: one /daily worth (it doesn't use up their first /daily)
         with db.transaction() as c:
             have = c.execute("SELECT coins FROM players WHERE guild_id=? AND user_id=?", (guild.id, user_id)).fetchone()["coins"]
             if have < start:
@@ -532,21 +579,22 @@ async def approve_registration(interaction: discord.Interaction, user_id: int):
     await interaction.response.edit_message(embed=registration_card(p, user_id, "active", interaction.user.id), view=None)
     await sync_rank_role(guild, user_id, p["rank"])
     await utils.safe_dm(interaction.client, user_id, embed=discord.Embed(
-        title=f"{E('arena_logo')} Welcome to {config.BOT_NAME}!",
+        title=f"{E('arena_logo')} Welcome to {brand.name()}!",
         color=config.COLOR_OK,
-        description=(f"You've been placed in **{rank_label(p['rank'])}** in **{guild.name}**."
+        description=(f"You've been placed in **{rank_label(guild.id, p['rank'])}** in **{guild.name}**."
                      + (f" You start with **{p['coins']:,} WC** for your first bet." if p["coins"] else "") + "\n\n"
                      "• `/challenge` to fight a player, or leave `opponent` empty for an open challenge "
                      "(you pick who takes it)\n"
                      "• `/update-profile` if your in-game name, title or likes change\n"
-                     "• `/profile` for your stats · `/store` to spend War Coins\n"
+                     "• `/profile` for your stats · `/wallet` for your coins · `/store` to spend War Coins\n"
+                     "• Out of coins? `/daily` gives you free ones once a day\n"
                      "• `/rules` for the full rules"),
     ))
-    await utils.log_event(guild, f"📝 Registration approved: <@{user_id}> as {rank_label(p['rank'])} by {interaction.user.mention}")
+    await utils.log_event(guild, f"📝 Registration approved: <@{user_id}> as {rank_label(guild.id, p['rank'])} by {interaction.user.mention}")
     await utils.post(guild, "ch_registration", allowed_mentions=discord.AllowedMentions(users=[discord.Object(user_id)]),
                      content=f"<@{user_id}>", embed=discord.Embed(
-                         title=f"{E('arena_logo')} New challenger!", color=config.RANKS[p["rank"]]["color"],
-                         description=f"<@{user_id}> joined **{config.BOT_NAME}** as **{rank_label(p['rank'])}**.\n"
+                         title=f"{E('arena_logo')} New challenger!", color=ladder.color(guild.id, p["rank"]),
+                         description=f"<@{user_id}> joined **{brand.name()}** as **{rank_label(guild.id, p['rank'])}**.\n"
                                      f"Use `/challenge` to start fighting!"))
     await leaderboard.refresh(guild)
 
@@ -570,7 +618,7 @@ async def reject_registration(interaction: discord.Interaction, user_id: int):
         await utils.safe_dm(interaction.client, user_id, embed=discord.Embed(
             title=f"{E('decline')} Registration not approved",
             color=config.COLOR_BAD,
-            description=f"Your {config.BOT_NAME} registration in **{guild.name}** was rejected.\n"
+            description=f"Your {brand.name()} registration in **{guild.name}** was rejected.\n"
                         f"Reason: {reason}\n\nFix it and run `/register` again.",
         ))
         await utils.log_event(guild, f"📝 Registration rejected: <@{user_id}> by {modal_inter.user.mention}: {reason}")
@@ -588,7 +636,7 @@ def update_card(member_id: int, info: dict, state: str, staff_id: int | None = N
     embed = discord.Embed(title="✏️ Profile Update", color=color)
     embed.add_field(name="Player", value=f"<@{member_id}>", inline=True)
     embed.add_field(name="Player ID", value=f"`{info['player_id'] or '—'}`", inline=True)
-    embed.add_field(name="Rank", value=rank_label(info["rank"]), inline=True)
+    embed.add_field(name="Rank", value=rank_label(info["guild_id"], info["rank"]), inline=True)
     lines = []
     for key in UPDATE_FIELDS:
         old, new = info["old"].get(key), info["new"].get(key)
@@ -598,7 +646,7 @@ def update_card(member_id: int, info: dict, state: str, staff_id: int | None = N
     embed.add_field(name="Changes", value="\n".join(lines) or "—", inline=False)
     if state == "pending":
         suggested = suggested_rank(info["guild_id"], info["new"]["title"], info["new"]["likes"] or 0)
-        hint = (f"\n{E('rank_up')} The new title/likes would place a new player at **{rank_label(suggested)}**. "
+        hint = (f"\n{E('rank_up')} The new title/likes would place a new player at **{rank_label(info['guild_id'], suggested)}**. "
                 "Rank isn't changed by this: use `/admin setrank` if you want to." if suggested > info["rank"] else "")
         embed.description = (f"{E('pending')} Check the screenshot matches the new details. "
                              f"Rank, coins and stats don't change.{hint}")
@@ -606,7 +654,7 @@ def update_card(member_id: int, info: dict, state: str, staff_id: int | None = N
         embed.description = f"{E('accept')} Approved by <@{staff_id}>"
     else:
         embed.description = f"{E('decline')} Rejected by <@{staff_id}>" + (f"\nReason: {reason}" if reason else "")
-    embed.set_footer(text=f"{config.BOT_NAME} · 🤖 read from screenshot · ✏️ edited by the player · "
+    brand.footer(embed, "🤖 read from screenshot · ✏️ edited by the player · "
                           "staff can fix details with /admin edit-player")
     return embed
 
@@ -689,7 +737,7 @@ async def approve_update(interaction: discord.Interaction, user_id: int):
         return
     await interaction.response.edit_message(embed=update_card(user_id, info, "approved", interaction.user.id), view=None)
     await utils.safe_dm(interaction.client, user_id, embed=utils.notice(
-        f"Your {config.BOT_NAME} profile in **{guild.name}** is updated. Check it with `/profile`.",
+        f"Your {brand.name()} profile in **{guild.name}** is updated. Check it with `/profile`.",
         "ok", title=f"{E('accept')} Profile updated"))
     await utils.log_event(guild, f"✏️ Profile update approved: <@{user_id}> by {interaction.user.mention}")
 

@@ -1,15 +1,42 @@
-# ⚔️ Topgun Arena
+# ⚔️ Arena Bot
 
-A Discord bot for **1v1 challenges** with private match tickets, a two-step staff review, **War Coins**,
-coin bets, **5 ranks** that move on win/loss streaks, a monthly redeem **store**, and **HTML match transcripts**.
+A Discord bot for **1v1 challenges** in a mobile naval warfare game, with private match tickets, a two-step staff review, **War Coins**,
+coin bets, **ranks** that move on win/loss streaks (the built-in 5, or each server's own ladder of 3–7), a monthly redeem **store**, and **HTML match transcripts**.
 Players register with one screenshot of their in-game profile, and **Google Gemini** reads the details.
 
-It runs in several servers at once. Each server has its own players, coins, ranks, stock and settings.
+Any server can add it. Each server gets **its own arena**: its own name and logo (on every card, and on the
+bot itself in that server), players, coins, ranks, stock, settings and timezone. It started as **Topgun Arena**,
+and the Topgun server keeps its name, logo and roles.
+
+* Running a server and want the arena? Read **[Add it to your server](#add-it-to-your-server)**.
+* Hosting the bot yourself? Start at **[section 2](#2-what-you-need)**.
+* What the bot stores: **[PRIVACY.md](PRIVACY.md)** · Rules for using it: **[TERMS.md](TERMS.md)**
+
+---
+
+## Add it to your server
+
+1. Open the bot's invite link and pick your server (you need **Manage Server**).
+2. The bot posts a short checklist in your system channel (or DMs the server owner). Then:
+   * **`/setup role-setup`**: Judge and Organizer roles, a Player role, 3–7 rank roles (or keep the built-in five),
+     your **arena name**, **logo** and **timezone**. Defaults: "*your server name* Arena" and your server icon.
+   * **`/setup channels`**: at least **Result Review** and **Results**, plus a category for match tickets.
+     Then **`/setup channel-access`** lets your verified role use the player channels and read the result channels.
+   * **`/setup view`**: everything ✅? Tell players to use `/register`.
+3. Move the bot's role **above** your rank roles and the Player role (Server Settings → Roles).
+
+`/help` explains every feature inside Discord. Until steps 1–2 are done, `/register` and `/challenge` answer
+"The arena isn't set up yet" and list what's missing.
+
+**Your data:** the bot stores what the arena needs (players' in-game details, coins, ranks, matches, your
+settings and logo). Screenshots stay in Discord. If you remove the bot, your server's data is **deleted after
+30 days** (add it back before then and everything is still there). Details in [PRIVACY.md](PRIVACY.md).
 
 ---
 
 ## Contents
 
+0. [Add it to your server](#add-it-to-your-server)
 1. [Features](#1-features)
 2. [What you need](#2-what-you-need)
 3. [Create the bot in the Discord Developer Portal](#3-create-the-bot-in-the-discord-developer-portal)
@@ -34,15 +61,15 @@ It runs in several servers at once. Each server has its own players, coins, rank
 | Area | What it does |
 |---|---|
 | **Registration** | `/register` with a profile screenshot. Gemini reads the Player ID, name, clan tag, title and likes. The player confirms or edits, then staff approve. One game account per player. `/update-profile` for a new name, clan, title or likes (staff approve, rank and coins stay). |
-| **Challenges** | `/challenge` with tier, class, ship and equipment categories, map (or random), best-of, tournament name, extra rules and a **War Coin bet** (50 WC minimum). Pick an opponent, or post an **open challenge**: anyone can request it and the poster approves or rejects each request. Coins only between players within one rank; further apart = rank-only match after a warning. Nothing expires; either player can **Cancel match**. One match at a time. |
+| **Challenges** | `/challenge` with tier, class, ship and equipment categories, map (or random), best-of, tournament name, extra rules and a **War Coin bet** (50 WC minimum). Pick an opponent, or post an **open challenge**: anyone can request it and the poster approves or rejects each request. Coins only between players within one rank; further apart = rank-only match after a warning. Nothing expires; either player can press **Cancel match** and an **Organizer** confirms it (the other player's challenge is then posted again). One match at a time. |
 | **Match tickets** | Each accepted challenge gets a **private ticket channel** with the rules, pinging both players, Judges and Organizers. |
 | **Results** | The winner submits 1–5 screenshots. **Judge** confirms, then an **Organizer** gives final approval. The loser can **dispute**. |
 | **Transcripts** | `/close` saves the whole match (rules, result, screenshots, timeline, ticket chat) as one **`.html` file** that opens in Chrome. |
-| **War Coins** | The winner takes both bets (players pick the amount). New players start with 50 WC; anyone below 50 is topped back up once a week. The leaderboard ranks **total earned**. |
-| **Ranks** | Newbie → Amateur → Veteran → Ascendant → Immortal. 3 wins in a row = up, 3 losses = down. Rank roles and the player role (Arena Warrior) sync automatically. |
+| **War Coins** | The winner takes both bets (players pick the amount). New players start with 100 WC; anyone too low to bet gets 100 WC free with **`/daily`** (once every 24h). **`/wallet`** shows every coin change. The leaderboard ranks **total earned**. |
+| **Ranks** | Built in: Newbie → Amateur → Veteran → Ascendant → Immortal. Or a server's **own ladder of 3–7 ranks**, named after its Discord roles (`/setup role-setup`). 3 wins in a row = up, 3 losses = down. Rank roles and the player role (Arena Warrior) sync automatically. |
 | **Store** | VIP and Bundle with monthly stock and a monthly limit per player. Organizers deliver and can refund. |
-| **Automation** | Unanswered "Cancel match" requests go through after 24h, overdue-review pings, monthly restock, daily backups and daily database cleanup. Optional challenge expiry and result deadlines (off by default). |
-| **Look** | Every message is an embed with the Topgun custom emojis. No hidden replies. Errors remove themselves after 20 seconds. |
+| **Automation** | Reminders for cancel requests and results that wait too long for staff, monthly restock, daily backups and daily database cleanup. Optional challenge expiry and result deadlines (off by default). |
+| **Your arena's look** | Every card shows **your arena's name and logo** (`/setup role-setup arena_name: logo:`), and the bot uses them as its nickname and avatar in your server. Custom emojis, no hidden replies, errors remove themselves after 20 seconds. |
 | **Help** | `/help` explains every feature in-app, with a topic menu and this server's real settings. |
 
 ---
@@ -60,9 +87,12 @@ Python packages (installed from `requirements.txt`): `discord.py`, `python-doten
 
 ## 3. Create the bot in the Discord Developer Portal
 
-1. Go to https://discord.com/developers/applications → **New Application** → name it `Topgun Arena`.
+1. Go to https://discord.com/developers/applications → **New Application** → name it `Arena Bot`.
+   **General Information**: set the app icon (the bot's global avatar), a short description, and the
+   **Privacy Policy URL** and **Terms of Service URL** (links to `PRIVACY.md` and `TERMS.md`, e.g. on GitHub).
 2. **Bot** tab → **Reset Token** → copy the token. You'll put it in `.env`.
    No privileged intents are needed, so leave all three switches **off**.
+   Turn **Public Bot** on so other servers can add it (off = only you can invite it).
 3. **Installation** / **OAuth2 → URL Generator**:
    * Scopes: `bot`, `applications.commands`
    * Bot permissions:
@@ -75,8 +105,9 @@ Python packages (installed from `requirements.txt`): `discord.py`, `python-doten
      | Embed Links, Attach Files | Cards, screenshots, transcripts |
      | Read Message History | Reading the ticket chat for transcripts |
      | Mention Everyone | Pinging the Judge / Organizer roles |
+     | Change Nickname | Showing the arena name as the bot's nickname in each server |
    * Open the generated link and invite the bot.
-4. Optional: **Emojis** tab → upload custom emojis (section 14).
+4. Optional: **Emojis** tab → upload custom emojis (section 14). The bot also copies the custom emojis it can see there by itself.
 
 ---
 
@@ -90,10 +121,11 @@ Copy `.env.example` to `.env` and fill it in. **Never share `.env` or upload it 
 |---|---|---|
 | `DISCORD_TOKEN` | `MTQ…` | The bot token from step 3 |
 | `OWNER_IDS` | `123456789012345678` | Your Discord user ID (comma separated for more). Allows `/admin backup` and full powers |
-| `TIMEZONE` | `Asia/Kolkata` | Used for the monthly restock, daily backups and transcript times |
+| `TIMEZONE` | `Asia/Kolkata` | Daily backups, and the default for servers that haven't picked one (`/setup role-setup timezone:`) |
 | `DB_PATH` | `data/arena.db` | Where the database file lives |
 | `GEMINI_API_KEY` | `AIza…` | Optional. Turns on screenshot reading for `/register` |
 | `GEMINI_MODEL` | `gemini-2.5-flash,gemini-flash-lite-latest` | Optional. Models to try, in order |
+| `READER_DAILY_LIMIT` | `50` | Optional. Screenshot reads per server per day (0 = no limit). After that, players type their details |
 
 ### Run on your PC
 
@@ -102,13 +134,13 @@ pip install -r requirements.txt
 python main.py
 ```
 
-The console shows `Synced 14 slash commands` and `Logged in as Topgun Arena#…`.
+The console shows `Synced 17 slash commands` and `Logged in as Arena Bot#…`.
 **Run only one copy at a time.** Stop the PC copy before starting the hosted one, or players get double replies.
 
 ### Run on bot-hosting (Pterodactyl)
 
 1. Create a **Python** server with Python 3.11+.
-2. Upload `main.py`, `requirements.txt`, the `arena/` folder (including `arena/assets/help/`, the /help GIFs) and your `.env` (in **Files**).
+2. Upload `main.py`, `requirements.txt`, the `arena/` folder (including `arena/assets/help/`, the /help GIFs, and `arena/Topgun logo.png`) and your `.env` (in **Files**).
 3. Set the startup file to `main.py`. Most panels install `requirements.txt` automatically.
    If not, run `pip install -r requirements.txt` in the console.
 4. Press **Start** and watch the console for `Logged in as …`.
@@ -123,15 +155,18 @@ Columns added by updates are filled in automatically, with no data lost.
 Run these as a server admin (**Manage Server**):
 
 ```
-/setup roles       judge:@Judge organizer:@Organizer server_owner:@Owner verified:@verified unverified:@Unverified
-                   player:@Arena Warrior
-/setup rank-roles  immortal:@Immortal ascendant:@Ascendant veteran:@Veteran amateur:@Amateur newbie:@Newbie
-/setup sync-roles  ← gives players who are already registered their rank role + player role
+/setup role-setup  judge:@Judge organizer:@Organizer server_owner:@Owner verified:@verified
+                   unverified:@Unverified player:@Arena Warrior
+                   rank_1:@Immortal rank_2:@Ascendant rank_3:@Veteran rank_4:@Amateur rank_5:@Newbie
+                   arena_name:Sea Wolves Arena logo:<image> timezone:Asia/Kolkata
+                   ← every role, your arena's name, logo and timezone in one go;
+                     replies with a ✅ / ❌ / ⚠️ check of all of them
 /setup channels    arena:#arena registration:#registration players_chat:#players-chat
                    ticket_category:<Match Tickets category> staff_chat:#staff-chat
                    result_review:#result-review results:#results announcements:#announcements
                    deadlines:#deadlines transcripts:#transcripts store_orders:#store-orders
                    leaderboard:#leaderboard bot_log:#bot-log
+/setup channel-access role:@verified   ← players can use the player channels, read the result channels
 /setup view        ← check that everything is set
 ```
 
@@ -167,21 +202,52 @@ You can set things a few at a time and run the command again to change one. `/se
 | **Player** (Arena Warrior) | Given automatically to every approved player, removed on `/admin unregister` |
 | **Rank roles** | One per rank. The bot gives the right one on approval and every rank change, and removes the others |
 
-The Topgun server's roles are built in, so it can skip `/setup roles`:
+### Rank ladder (built-in or your own)
 
-| Role | ID |
+Every server starts on the **built-in five ranks**: Newbie → Amateur → Veteran → Ascendant → Immortal, with
+placement from the profile's title and likes.
+
+A server can use **its own ladder of 3–7 ranks** instead: fill `rank_1` (the **top** rank) down to `rank_3` …
+`rank_7` in `/setup role-setup`. Each rank is the Discord role in that slot and takes the role's **name and
+colour** (rename the role in Discord and the rank follows). A rank whose name contains a built-in name (e.g.
+"Immortal") keeps that rank's emoji; the others get 🎖️.
+
+| | Built-in ranks | Own ladder |
+|---|---|---|
+| Ranks | 5, fixed names | 3–7, named after the roles |
+| Starting rank | From title / likes (below) | Everyone starts at the bottom rank |
+| Staff placement | **Change placement** menu on the registration card | Same |
+| Top rank | Only won, never given by placement | Same |
+| Coins | Within one rank | Same |
+
+Changing the ladder when players already exist:
+
+* A rank whose **role is still in the ladder** keeps its players, even if it moved to another slot.
+* Otherwise players keep their **slot from the top**; if that slot is gone (e.g. 7 → 5 ranks), they go to the new
+  bottom rank. Open matches move the same way.
+* The bot then syncs everyone's rank roles and removes roles that are no longer ranks.
+
+| To… | Use |
 |---|---|
-| Judge | `1484921581292621905` |
-| Organizer | `1486257224287260764` |
-| Server Owner | `1503943942335365163` |
-| verified | `1449919292790542428` |
-| Unverified | `1450115092464275456` |
-| Arena Warrior (player) | `1580840369204240474` |
-| Immortal | `1579472857547808819` |
-| Ascendant | `1579473576787050547` |
-| Veteran | `1579477216331571342` |
-| Amateur | `1579477680783364226` |
-| Newbie | `1579478120619048970` |
+| Add or swap ranks | `/setup role-setup rank_<n>:@Role` |
+| Take ranks off the bottom | `/setup role-setup rank_count:<3-7>` |
+| Go back to the built-in five | `/setup reset-ranks confirm:True` |
+
+### Arena name, logo and timezone
+
+| Option of `/setup role-setup` | Default | Where it shows |
+|---|---|---|
+| `arena_name` (up to 32 characters) | "*server name* Arena" | Every card's footer, `/help`, `/rules`, DMs, leaderboards, transcripts, and the bot's **nickname** in your server |
+| `logo` (an image) | Your server icon | Footer icon and thumbnail on `/help` `/rules` `/setup`, transcripts, and the bot's **avatar** in your server |
+| `use_server_icon:True` | | Go back to the server icon as the logo |
+| `timezone` (pick from the list) | `TIMEZONE` from `.env` | Monthly store restock and times in transcripts |
+
+The logo is saved in the database as a 512×512 PNG (Discord's own image links expire). The name and logo are
+put on the bot only when they change. If Discord refuses the avatar for a moment, it's tried again at the next restart.
+
+The Topgun server's original role ids (once written in the code) are moved into its settings automatically
+on the first start of this version, with the name "Topgun Arena", the Topgun logo and its own `/help` animations
+(`arena/topgun.py`). Nothing it already had set is overwritten.
 
 After updating the bot, run `/setup sync-roles` once so players who registered earlier get their roles.
 
@@ -193,7 +259,8 @@ Members with **Manage Server** and the IDs in `OWNER_IDS` always count as Server
 - [ ] The bot can ping the rank roles for open challenges: either the roles are mentionable, or the bot has **Mention @everyone, @here and All Roles** in the Arena channel.
 - [ ] The bot has **Manage Channels** and **Manage Roles** in the ticket category.
 - [ ] In every arena channel the bot has **View, Send, Embed Links, Attach Files** (`/setup channels` warns you).
-- [ ] Organizers can use `/admin`: Server Settings → Integrations → Topgun Arena → `/admin` → add the Organizer and Server Owner roles.
+- [ ] Organizers can use `/admin`: Server Settings → Integrations → Arena Bot → `/admin` → add the Organizer and Server Owner roles.
+- [ ] The bot has **Change Nickname** (it shows your arena name). `/setup role-setup` tells you if it couldn't.
 - [ ] `/setup view` says **Arena is ready**.
 
 ---
@@ -209,7 +276,7 @@ Members with **Manage Server** and the IDs in `OWNER_IDS` always count as Server
                                      │ accept: both bets taken (no bet if ranks 2+ apart)
                                      ▼
                      🔒 match ticket opens (rules + pings)
-                                     │ play  (can't? Cancel match → other agrees / 24h)
+                                     │ play  (can't? Cancel match → Organizer confirms → re-posted)
                      winner: /result + 1–5 screenshots
                                      │
             Judge (stage 1) ──► Organizer (stage 2) ──► approved
@@ -225,7 +292,7 @@ Members with **Manage Server** and the IDs in `OWNER_IDS` always count as Server
 | Challenge | Player | `/challenge` in Arena. Direct: the opponent gets the full rules with Accept/Decline (Decline deletes it). Open: the card pings the ranks that play the poster for coins; anyone can press **Request to fight** |
 | Request | Poster | Gets each request in DMs (rank + record, and a "levels not compatible" warning if 2+ ranks apart). **Approve** starts the match, **Reject** keeps the challenge open for others |
 | Accept | Opponent / poster | Both bets are taken and the ticket opens. Any other challenge or request either player had waiting is withdrawn |
-| Cancel match | Either player | The other player agrees (or submits a win). With no answer it's cancelled after 24h. Bets refunded |
+| Cancel match | Either player, then an Organizer | The player gives a reason; Organizers are pinged with **Confirm cancel / Keep match**. Confirm: bets refunded, ticket closed with transcript, the other player's challenge re-posted |
 | Submit | Winner | `/result` in the ticket with 1–5 screenshots. The loser gets a **Dispute** button |
 | Stage 1 | Judge | Confirm Winner · Other Player Won · Reject |
 | Stage 2 | Organizer (not the Judge) | Final Approve · Reject |
@@ -242,7 +309,7 @@ Members with **Manage Server** and the IDs in `OWNER_IDS` always count as Server
 **Confirm** · **Edit** · **Cancel** (or **Enter details** if it couldn't read the image).
 Staff then approve you, and you get a DM.
 
-Your starting rank:
+Your starting rank (built-in ranks; on a server's own ladder everyone starts at the bottom rank):
 
 | Rank | Requirement |
 |---|---|
@@ -251,6 +318,8 @@ Your starting rank:
 | ⚔️ Amateur | 300+ likes |
 | 🌱 Newbie | Everyone else |
 | 👑 Immortal | Only earned by winning |
+
+Staff can place you in a different rank (never the top one) when they approve you.
 
 One game account (Player ID) can only be registered once.
 
@@ -284,7 +353,13 @@ One game account (Player ID) can only be registered once.
 
 When the challenge is accepted, a private ticket `#match-12-you-vs-them` opens. Sort out the lobby there.
 The **winner** runs `/result` in the ticket with 1–5 screenshots. There's **no time limit**.
-**Can't play after all?** Either player presses **Cancel match** (in the ticket or on the card). The other player presses **Agree to cancel**, or submits `/result` if they already won (that stops the cancel). With no answer, the match is cancelled after 24 hours. Bets are refunded. The player who asked can take it back.
+**Can't play, or don't want to play this opponent?** Either player presses **Cancel match** (in the ticket or on the card) and gives a reason. The bot pings the **Organizers** with three buttons:
+
+* **Confirm cancel** (Organizer): the match is cancelled, both bets are refunded, the ticket is closed with its transcript, and the **other player's challenge is posted again** in Arena as an open challenge with the same rules and bet, pinging the ranks. The player who cancelled can't take it.
+* **Keep match** (Organizer): the match stays on.
+* **Take back** (the player who asked).
+
+An Organizer can't decide on their own match. If no Organizer answers within `review_reminder_hours`, they're pinged again in Staff Chat. The other player can still submit `/result` if they already won (that drops the cancel request).
 An admin can bring back a result deadline with `/admin config result_timeout_hours 72`.
 
 If a result is wrong, the loser presses **Dispute** in their DM and it goes back to the Judges.
@@ -292,7 +367,9 @@ If a result is wrong, the loser presses **Dispute** in their DM and it goes back
 ### Coins, bets and store
 
 * **You play for the bets.** Every coin match has a bet of at least **50 WC** from each player (players choose more with `betting:`). Both bets are taken on accept and the **winner gets both**. Voided or cancelled matches refund both. There's no fixed reward per win (an admin can add one with `wc_per_win`).
-* **Starting coins and top-ups:** approved players start with **50 WC**. A player below 50 WC (with no bet waiting) is topped back up to 50 WC, at most **once every 7 days**.
+* **Starting coins and `/daily`:** approved players start with **100 WC**. A player below the minimum bet (50 WC) uses **`/daily`** to get **100 WC** free, once every 24 hours. It doesn't work while they can still bet, or while a bet of theirs is in play. There is no automatic top-up.
+* **`/wallet`** shows the balance, coins in play (held bets) and the last 10 coin changes with reasons (bet taken, bet won, refund, daily, store…). Staff can add `player:`.
+* **Every coin change is in the ledger.** Result cards, the ticket and the DMs show `+100 WC (both bets) → balance` for the winner and `−50 WC (bet lost) → balance` for the loser.
 * `/store` shows stock. `/redeem` buys. **VIP 1,600 WC** (3 per month) and **Bundle 4,000 WC** (1 per month), with 1 item per player per month. An Organizer delivers it in-game.
 
 ### Ranks and stats
@@ -311,7 +388,9 @@ If your server has a **Players Chat** channel, use these commands there (`/help`
 
 The card shows the screenshot and the details. **How the details were filled** tells you what the bot read
 (🤖) and what the player changed (✏️), including what the screenshot said. Check they match, then **Approve** or
-**Reject** (the reason is DMed to the player). Placement can be changed later with `/admin setrank`.
+**Reject** (the reason is DMed to the player). To place the player in another rank, pick it in the **Change
+placement** menu first (the Approve button updates to match; the top rank isn't in the list). After approval,
+use `/admin setrank`.
 
 ### Results (Result Review)
 
@@ -352,7 +431,9 @@ Every reply is public. Error replies delete themselves after 20 seconds. The onl
 | `/result screenshot1 [match] [screenshot2–5]` | Winner submits the result (in the match ticket, `match` isn't needed) |
 | `/matches` | Your open challenges and matches |
 | `/profile [player]` | Rank, coins, record, win rate, streaks |
-| `/history [player]` | Recent completed matches |
+| `/history [player]` | Recent completed matches, with coins won or lost |
+| `/wallet` | Your coins, coins in play and last 10 coin changes (staff: `player:`) |
+| `/daily` | 100 WC free once every 24h, only when you're below the minimum bet |
 | `/leaderboard [board]` | Top 10: War Coins earned or Most Wins |
 | `/store` | Prices and this month's stock |
 | `/redeem item` | Buy VIP or Bundle |
@@ -373,16 +454,20 @@ Every reply is public. Error replies delete themselves after 20 seconds. The onl
 | `/admin stock item amount` | Set how many are left this month |
 | `/admin config setting value` | Change a setting (section 10) |
 | `/admin backup` | Download the database (bot owner only, private) |
+| `/admin announce [target] [image]` | **Bot owner only.** Write an announcement (title + message, optional picture) in a pop-up, check the private preview, then **Send**: it's posted in the **Bot Log** channel of every server (or `target:This server only`). Servers with no Bot Log channel are skipped and listed. No pings |
 
 ### Server admins
 
 | Command | What it does |
 |---|---|
-| `/setup roles` | Judge, Organizer, Server Owner, verified, unverified, player (Arena Warrior) |
-| `/setup rank-roles` | A Discord role per rank |
+| `/setup role-setup` | **Every role in one go**: Judge, Organizer, Server Owner, verified, unverified, player and `rank_1` … `rank_7` (your own ladder, top first; `rank_count` takes ranks off the bottom), plus `arena_name`, `logo`, `use_server_icon` and `timezone`. Checks everything and shows ✅ set · ❌ not set · ⚠️ deleted, plus what to fix (bot role too low, rank roles not mentionable, a role used twice). Any error = nothing is saved. **Sync roles now** button |
+| `/setup reset-ranks confirm:True` | Go back to the built-in five ranks (players move to the matching rank) |
+| `/setup roles` | Only Judge, Organizer, Server Owner, verified, unverified, player (Arena Warrior) |
+| `/setup rank-roles` | A Discord role per **built-in** rank (on an own ladder, use `/setup role-setup`) |
 | `/setup sync-roles` | Give every registered player their rank role and player role now |
 | `/setup channels` | All arena channels, Players Chat and the ticket category |
 | `/setup clear-channel` | Unset one channel |
+| `/setup channel-access [role]` | Let a role (default: Verified; `@everyone` works too) **use** Arena, Registration and Players Chat (view, send, use commands, attach files) and **read** Results, Announcements, Leaderboard and Deadlines (view, no sending). Keeps the role's other permissions there; staff channels are never touched. Needs **Manage Permissions** in those channels |
 | `/setup view` | Show the setup and settings |
 | `/setup post-leaderboard` | Re-post the live Top 10 boards |
 
@@ -395,9 +480,8 @@ Change with `/admin config setting value`. Each server has its own.
 | Setting | Default | Meaning |
 |---|---|---|
 | `wc_per_win` | 0 | Extra War Coins the bot pays per approved coin-match win (0 = the winner only takes the bets) |
-| `min_bet` | 50 | Smallest bet in a coin match, the starting coins and the top-up amount (0 = bets optional, no top-ups) |
-| `bailout_days` | 7 | A player below `min_bet` is topped up at most once per this many days (0 = never) |
-| `cancel_wait_hours` | 24 | After "Cancel match", how long the other player has to answer before it's cancelled |
+| `min_bet` | 50 | Smallest bet in a coin match; `/daily` works below this (0 = bets optional, `/daily` only at 0 WC) |
+| `daily_coins` | 100 | What `/daily` gives (once every 24h) and the starting coins of a new player (0 = off) |
 | `challenge_expiry_minutes` | 0 | How long a challenge waits for Accept (0 = never expires) |
 | `result_timeout_hours` | 0 | Accepted matches with no result are closed after this (0 = never) |
 | `deadline_reminder_hours` | 12 | Remind players this long before the result deadline |
@@ -411,7 +495,8 @@ Change with `/admin config setting value`. Each server has its own.
 | `likes_amateur` / `likes_veteran` / `likes_ascendant` | 300 / 1000 / 3000 | Placement thresholds |
 | `keep_days` | 7 | Days finished matches and coin history stay in the database (0 = forever) |
 
-Game options (tiers, classes, categories, maps) are lists at the top of `arena/config.py`. Edit them there and restart.
+Arena name, logo and timezone are set with `/setup role-setup` (section 5).
+Game options (tiers, classes, categories, maps) are lists at the top of `arena/config.py`, the same for every server. Edit them there and restart.
 
 ---
 
@@ -424,7 +509,8 @@ Game options (tiers, classes, categories, maps) are lists at the top of `arena/c
 3. Optional: `GEMINI_MODEL` lists the models to try in order. If one is busy, the next is used.
 
 * Registration never breaks. With no key, Google down, or an unreadable screenshot, the player types the details instead.
-* Each player gets 3 automatic reads per hour.
+* Each player gets 3 automatic reads per hour, and each server `READER_DAILY_LIMIT` (50) per day, so one busy
+  server can't use up your Gemini quota. After that, players type their details for the rest of the day.
 * Screenshots are only stored in Discord (the Staff Chat card). The database keeps the details.
 * **Privacy:** on Google's free tier, Google may use images to improve its products. Use a paid key if that matters.
 * If the key leaks, delete it in AI Studio and make a new one.
@@ -457,9 +543,12 @@ Everything is in one SQLite file: `data/arena.db`.
 | Kept forever | Deleted after `keep_days` (7) |
 |---|---|
 | **Players:** coins, total earned, rank, wins/losses, streaks, in-game details | Finished matches whose ticket is closed (or that never had one) and their timeline |
-| Server settings, store stock | Coin history (`transactions`) |
+| Server settings, arena name and logo, store stock | Coin history (`transactions`) |
 | Running matches, and finished ones whose ticket isn't closed yet | Delivered/refunded orders from earlier months (this month's are kept for the monthly limit) |
 | | Rejected registrations |
+
+**Servers that remove the bot:** all of that server's data is deleted **30 days** later (`LEFT_GUILD_KEEP_DAYS`
+in `config.py`). Adding the bot back before then keeps everything. Removals while the bot was offline are noticed at startup.
 
 The cleanup runs once a day and then shrinks the file. The full story of each match stays in Discord:
 the Results post and the HTML transcript. As a result, `/history` and `/matches` only show the last 7 days.
@@ -479,14 +568,17 @@ the Results post and the HTML transcript. As a result, `/history` and `/matches`
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `players` | player per server | `rank` (0 Newbie … 4 Immortal), `coins`, `total_earned`, `wins`, `losses`, `streak`, `status`, `banned`, `ingame_id`, `ingame_name`, `clan_tag`, `title`, `likes`, `reg_source`, `pending_update` (/update-profile waiting for staff), `bailout_at` (last free top-up) |
-| `matches` | challenge | `status`, rules (`tier`, `ship_class`, `ship_cat`, `equip_cat`, `map`, `best_of`, `tour_name`, `rules`), `bet`, `bet_held`, `open_call` (open challenge: `opponent_id` is 0 until accepted), `no_coins` (ranks 2+ apart), `cancel_req_by` / `cancel_req_at` / `cancel_reason` (Cancel match), `winner_id`, `judge_id`, `approver_id`, `room_channel_id`, `closed_at`, `transcript_message_id` |
+| `players` | player per server | `rank` (0 = bottom rank: 0 Newbie … 4 Immortal on the built-in ladder), `coins`, `total_earned`, `wins`, `losses`, `streak`, `status`, `banned`, `ingame_id`, `ingame_name`, `clan_tag`, `title`, `likes`, `reg_source`, `pending_update` (/update-profile waiting for staff), `daily_at` (last `/daily`), `bailout_at` (old, unused) |
+| `matches` | challenge | `status`, rules (`tier`, `ship_class`, `ship_cat`, `equip_cat`, `map`, `best_of`, `tour_name`, `rules`), `bet`, `bet_held`, `open_call` (open challenge: `opponent_id` is 0 until accepted), `no_coins` (ranks 2+ apart), `cancel_req_by` / `cancel_req_at` / `cancel_reason` / `cancel_note_*` / `cancel_reminded` (Cancel match waiting for an Organizer), `winner_id`, `judge_id`, `approver_id`, `room_channel_id`, `closed_at`, `transcript_message_id` |
 | `match_requests` | request to take an open challenge | `match_id`, `user_id`, `status` (pending / approved / rejected / withdrawn / closed), where the poster's request card is |
 | `match_events` | thing that happened in a match | `event`, `actor_id`, `detail` (the transcript timeline) |
-| `transactions` | coin change | `amount`, `balance_after`, `reason` (match_win, bet_stake, bet_win, bet_return, bet_refund, bailout, starting_coins, store_purchase, store_refund, admin_adjust) |
+| `transactions` | coin change | `amount`, `balance_after`, `reason` (match_win, bet_stake, bet_win, bet_return, bet_refund, daily, starting_coins, bailout (old), store_purchase, store_refund, admin_adjust) |
 | `orders` | store purchase | `item`, `price`, `month`, `status` |
 | `store_stock` | item per server | `remaining` |
-| `guild_settings` | setting per server | channel/role IDs and `/admin config` values |
+| `guild_settings` | setting per server | channel/role IDs, `/admin config` values, `rank_ladder` (a server's own ladder: JSON, top rank first), `arena_name`, `timezone`, `help_gifs` (`topgun` = the Topgun animations), `welcome_sent` |
+| `guild_logos` | server | `image` (the arena logo, 512×512 PNG) |
+| `guild_presence` | server that removed the bot | `left_at` (its data is deleted 30 days later) |
+| `reader_usage` | server per day | `count` (screenshot reads today, for `READER_DAILY_LIMIT`) |
 
 Match status flow: `pending → accepted → submitted → judged → approved`, or `declined / expired / cancelled / void`.
 IDs are Discord IDs. Times are Unix seconds (`datetime(created_at, 'unixepoch')` in SQL).
@@ -496,9 +588,9 @@ IDs are Discord IDs. Times are Unix seconds (`datetime(created_at, 'unixepoch')`
 
 ## 14. Custom emojis
 
-The Topgun emojis are set by ID in `arena/config.py` → `EMOJI_IDS`. On startup the console lists any it can't find,
-and those show the normal emoji instead. The bot must be in the server that owns the emoji, or the emoji must be
-uploaded to the bot (**Developer Portal → your app → Emojis**).
+The custom emojis are set by ID in `arena/config.py` → `EMOJI_IDS`. On startup the bot **copies each one it can
+see into its application emojis** (Developer Portal → your app → Emojis), named after its key, so they show in every
+server, not only the one that owns them. The console lists any it can't find; those show the normal emoji instead.
 
 Not set yet: `rank_newbie` and `challenge` (crossed swords). Optional: `streak_win`, `streak_loss`, `judge`, `arena_logo`.
 Instead of IDs, you can upload application emojis with these exact names (128×128 PNG, under 256 KB):
@@ -532,8 +624,11 @@ arena/
   db.py                  SQLite tables, migrations, cleanup, backup
   utils.py               permissions, channels, DMs, embed replies
   ui.py                  all cards (challenge, review, result, profile, rules)
-  buttons.py             persistent buttons that survive restarts
-  emojis.py              custom emoji lookup with fallbacks
+  buttons.py             persistent buttons and menus that survive restarts
+  ladder.py              each server's rank ladder (built-in 5 or its own 3-7)
+  brand.py               each server's arena name + logo (footers, bot nickname/avatar)
+  topgun.py              one-time move of the Topgun server's built-in role ids into its settings
+  emojis.py              custom emoji lookup with fallbacks, copies emojis to the application
   services/
     reader.py            Gemini screenshot reader
     bets.py              holding, paying and refunding bets
@@ -545,15 +640,19 @@ arena/
   cogs/
     register.py          /register + registration review
     challenge.py         /challenge (direct + open), requests, Accept/Decline/Cancel, Cancel match
-    rooms.py             match tickets + /close
+    rooms.py             match tickets + /close (transcript, then delete)
     results.py           /result, Judge/Organizer review, disputes, payouts
     profile.py           /profile /history /matches /leaderboard /rules
     store_cog.py         /store /redeem + order buttons
     admin.py             /admin …
     setup_cog.py         /setup …
     tasks.py             background jobs (expiry, reminders, restock, backups, cleanup)
+    guilds.py            joining / leaving servers: welcome checklist, branding at startup
     help_cog.py          /help (one page per topic, with an animated GIF on 7 of them)
   assets/help/           the /help GIFs: <topic>.gif (delete one and that page simply has no animation)
+  assets/help/topgun/    Topgun's own versions (servers with help_gifs=topgun get these first)
+  Topgun logo.png        the Topgun logo (saved into its settings on first start)
+PRIVACY.md / TERMS.md    privacy policy and terms (link them in the Developer Portal)
 tools/
   view_db.py             read-only database viewer
   make_demo_db.py        builds a demo database
@@ -571,13 +670,17 @@ tools/
 | "Please use this command in #players-chat" | Players Chat is set, so player commands only work there. Unset it with `/setup clear-channel` |
 | `/close` says to set Transcripts | `/setup channels transcripts:#transcripts` |
 | `/close` says the match isn't finished | Approve the result first, or `/admin void` it |
-| Rank roles aren't given | Move the bot's role **above** the rank roles and the player role, then run `/setup sync-roles` |
-| Open challenges don't ping anyone | Set the rank roles (`/setup rank-roles`), and let the bot mention them (mentionable roles, or **Mention All Roles** permission) |
+| Rank roles aren't given | Move the bot's role **above** the rank roles and the player role, then run `/setup sync-roles`. `/setup role-setup` (no options) lists what's wrong |
+| Open challenges don't ping anyone | Set the rank roles (`/setup role-setup`), and let the bot mention them (mentionable roles, or **Mention All Roles** permission) |
+| "Rank slot 3 has no role" | An own ladder needs a role in every slot from `rank_1` down. Fill the gap, or lower `rank_count` |
 | A player changed their in-game name | They use `/update-profile` with a new screenshot. Staff can also use `/admin edit-player`. Don't unregister them: that wipes coins and stats |
-| `/admin` is missing for Organizers | Server Settings → Integrations → Topgun Arena → `/admin` → allow the Organizer role |
-| `/register` always asks to type details | Check `GEMINI_API_KEY` in `.env` and restart. The console shows Gemini errors |
+| `/admin` is missing for Organizers | Server Settings → Integrations → Arena Bot → `/admin` → allow the Organizer role |
+| `/register` always asks to type details | Check `GEMINI_API_KEY` in `.env` and restart. The console shows Gemini errors. "Used all of today's automatic screenshot reads" = the server hit `READER_DAILY_LIMIT` |
+| "The arena isn't set up yet" | It lists what's missing: `/setup role-setup` (Judge, Organizer) and `/setup channels` (Result Review, Results) |
+| The bot's nickname / avatar didn't change | Give it **Change Nickname**. Discord limits how often avatars change: it tries again at the next restart. The cards show the new name and logo right away |
 | Emojis show as plain unicode | See section 14. The console lists the missing emoji IDs |
 | A transcript has no images | The images were too large together, so the bot dropped them to fit Discord's upload limit. Screenshots are always tried first |
 | Accept fails with "needs X WC" | One player doesn't have enough coins for the bet any more. The challenge stays open |
-| A player has 0 WC and can't bet | They get a free top-up to `min_bet` once every `bailout_days`. Until then they can play rank-only matches (2+ ranks apart), or staff can use `/admin coins` |
-| A live match is stuck (nobody plays) | Either player presses **Cancel match**; it goes through after 24h with no answer. Staff can always `/admin void` it |
+| A player has 0 WC and can't bet | `/daily` (100 WC, once every 24h). Until then they can play rank-only matches (2+ ranks apart), or staff can use `/admin coins` |
+| "I won but didn't get coins" | Check the result card: players **2+ ranks apart** play for rank only (no bet, no coins). Otherwise the winner gets both bets; `/wallet` shows the exact changes |
+| A live match is stuck (nobody plays) | Either player presses **Cancel match**; an Organizer confirms it. Staff can always `/admin void` it |

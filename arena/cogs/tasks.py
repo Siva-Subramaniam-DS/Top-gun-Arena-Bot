@@ -1,5 +1,5 @@
 """Background jobs (every minute):
-challenge expiry, unanswered "Cancel match" requests, result-deadline reminders, closing stale matches, overdue-review alerts
+challenge expiry, reminders for "Cancel match" requests no Organizer answered, result-deadline reminders, closing stale matches, overdue-review alerts
 for staff, monthly restock + announcement, daily backups, daily database cleanup."""
 import glob
 import logging
@@ -9,11 +9,11 @@ from datetime import datetime
 import discord
 from discord.ext import commands, tasks
 
-from .. import config, db, utils
+from .. import brand, config, db, utils
 from ..emojis import E
 from ..services import bets, leaderboard, store
 from . import rooms
-from .challenge import cancel_live_match, close_dm, close_requests, refresh_match_card
+from .challenge import close_dm, close_requests, refresh_match_card
 
 log = logging.getLogger("arena.tasks")
 BACKUP_DIR = "backups"
@@ -31,7 +31,7 @@ class Jobs(commands.Cog):
 
     @tasks.loop(minutes=1)
     async def tick(self):
-        for job in (self.expire_challenges, self.unanswered_cancels, self.deadline_reminders, self.close_stale_matches,
+        for job in (self.expire_challenges, self.cancel_reminders, self.deadline_reminders, self.close_stale_matches,
                     self.overdue_reviews, self.restock_all):
             try:
                 await job()
@@ -61,6 +61,7 @@ class Jobs(commands.Cog):
                 continue
             db.add_event(r["id"], None, "expired")
             m = db.get_match(r["id"])
+            brand.use(m["guild_id"])
             await refresh_match_card(self.bot, m["id"], view=None)
             await close_dm(self.bot, m, f"{E('pending')} This challenge expired.")
             await close_requests(self.bot, m["id"], "the challenge expired.")
@@ -76,18 +77,34 @@ class Jobs(commands.Cog):
                 await utils.post(guild, "ch_deadline", embed=utils.notice(
                     public, "wait", title=f"{E('pending')} Challenge expired · Match #{m['id']}"))
 
-    # ------------------------------------------------------------ "Cancel match" nobody answered
-    async def unanswered_cancels(self):
-        rows = db.all_("SELECT id, guild_id, cancel_req_at FROM matches WHERE status='accepted' AND cancel_req_by IS NOT NULL")
-        for r in rows:
-            hours = db.get_int(r["guild_id"], "cancel_wait_hours")
-            if hours > 0 and r["cancel_req_at"] < db.now() - hours * 3600:
-                await cancel_live_match(self.bot, r["id"], f"the other player didn't answer within {hours}h", None)
+    # ------------------------------------------------------------ "Cancel match" no Organizer answered
+    async def cancel_reminders(self):
+        """Ping the Organizers once in Staff Chat if a cancel request waits longer than review_reminder_hours."""
+        rows = db.all_("SELECT * FROM matches WHERE status='accepted' AND cancel_req_by IS NOT NULL "
+                       "AND cancel_reminded IS NULL")
+        for m in rows:
+            brand.use(m["guild_id"])
+            hours = db.get_int(m["guild_id"], "review_reminder_hours")
+            if hours <= 0 or db.now() - (m["cancel_req_at"] or 0) < hours * 3600:
+                continue
+            if not db.run("UPDATE matches SET cancel_reminded=1 WHERE id=? AND cancel_reminded IS NULL", (m["id"],)).rowcount:
+                continue
+            guild = self.bot.get_guild(m["guild_id"])
+            if guild is None:
+                continue
+            ping, allowed = rooms.org_ping(guild)
+            link = (f"https://discord.com/channels/{m['guild_id']}/{m['cancel_note_channel_id']}/{m['cancel_note_message_id']}"
+                    if m["cancel_note_message_id"] else "")
+            await utils.post(guild, "ch_staff", content=ping, allowed_mentions=allowed, embed=utils.notice(
+                f"<@{m['cancel_req_by']}> asked to cancel Match **#{m['id']}** over {hours}h ago and no Organizer "
+                f"has answered.\n**Confirm cancel** or **Keep match** here: {link}",
+                "warn", title=f"{E('pending')} Cancel request waiting"))
 
     # ------------------------------------------------------------ "X hours left" reminder
     async def deadline_reminders(self):
         rows = db.all_("SELECT * FROM matches WHERE status='accepted' AND reminded_at IS NULL")
         for m in rows:
+            brand.use(m["guild_id"])
             hours = db.get_int(m["guild_id"], "result_timeout_hours")
             before = db.get_int(m["guild_id"], "deadline_reminder_hours")
             if hours <= 0 or before <= 0 or before >= hours:
@@ -114,6 +131,7 @@ class Jobs(commands.Cog):
     async def close_stale_matches(self):
         rows = db.all_("SELECT id, guild_id FROM matches WHERE status='accepted'")
         for r in rows:
+            brand.use(r["guild_id"])
             hours = db.get_int(r["guild_id"], "result_timeout_hours")
             if hours <= 0:
                 continue
@@ -147,6 +165,7 @@ class Jobs(commands.Cog):
         rows = db.all_("SELECT * FROM matches WHERE status IN ('submitted','judged') "
                        "AND (staff_reminded IS NULL OR staff_reminded != status)")
         for m in rows:
+            brand.use(m["guild_id"])
             hours = db.get_int(m["guild_id"], "review_reminder_hours")
             if hours <= 0:
                 continue
@@ -172,6 +191,7 @@ class Jobs(commands.Cog):
     # ------------------------------------------------------------ monthly store restock
     async def restock_all(self):
         for guild in self.bot.guilds:
+            brand.use(guild.id)
             had_stock_before = db.get_setting(guild.id, "last_restock") is not None
             if not store.restock_if_new_month(guild.id):
                 continue
@@ -179,13 +199,13 @@ class Jobs(commands.Cog):
             if had_stock_before:  # don't announce the very first setup
                 lines = [f"{E(v['emoji'])} **{v['name']}**: {store.remaining(guild.id, k)} available · "
                          f"{store.price(guild.id, k):,} WC" for k, v in config.STORE_ITEMS.items()]
-                await utils.post(guild, "ch_announce", embed=discord.Embed(
+                await utils.post(guild, "ch_announce", embed=brand.footer(discord.Embed(
                     title=f"{E('store')} The store has been restocked!", color=config.COLOR_MAIN,
-                    description="\n".join(lines) + "\n\nFirst come, first served. Use `/redeem`."))
+                    description="\n".join(lines) + "\n\nFirst come, first served. Use `/redeem`."), guild_id=guild.id))
 
     # ------------------------------------------------------------ backups
     def daily_backup(self):
-        today = datetime.now(utils.tz()).strftime("%Y-%m-%d")
+        today = datetime.now(utils.owner_tz()).strftime("%Y-%m-%d")
         path = os.path.join(BACKUP_DIR, f"arena_{today}.db")
         if os.path.exists(path):
             return
@@ -201,26 +221,23 @@ class Jobs(commands.Cog):
     def daily_cleanup(self):
         """Once a day (after the backup): delete finished matches, coin history and old orders
         older than `keep_days`. Players' coins, rank and record are never deleted."""
-        today = datetime.now(utils.tz()).strftime("%Y-%m-%d")
+        today = datetime.now(utils.owner_tz()).strftime("%Y-%m-%d")
         if self._cleaned_on == today:
             return
         self._cleaned_on = today
-        month = utils.current_month()
+        total = 0
+        for gid in db.purge_left_guilds(config.LEFT_GUILD_KEEP_DAYS):
+            log.info("Deleted the data of guild %s (bot removed over %d days ago)", gid, config.LEFT_GUILD_KEEP_DAYS)
+            total += 1
         guild_ids = {r["guild_id"] for r in db.all_("SELECT DISTINCT guild_id FROM matches "
                                                     "UNION SELECT DISTINCT guild_id FROM transactions")}
-        total = 0
         for gid in guild_ids:
-            removed = db.cleanup(gid, db.get_int(gid, "keep_days"), month)
+            removed = db.cleanup(gid, db.get_int(gid, "keep_days"), utils.current_month(gid))
             if any(removed.values()):
                 log.info("Cleanup for guild %s: %s", gid, removed)
                 total += sum(removed.values())
         if total:
             db.vacuum()
-
-    @commands.Cog.listener()
-    async def on_guild_join(self, guild: discord.Guild):
-        store.restock_if_new_month(guild.id)
-        log.info("Joined guild %s (%s)", guild.name, guild.id)
 
 
 async def setup(bot: commands.Bot):

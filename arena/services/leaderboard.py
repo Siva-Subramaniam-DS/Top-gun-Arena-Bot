@@ -3,7 +3,7 @@ import logging
 
 import discord
 
-from .. import config, db, utils
+from .. import brand, config, db, utils
 from ..emojis import E, rank_label
 
 log = logging.getLogger("arena.leaderboard")
@@ -21,7 +21,7 @@ def coins_embed(guild: discord.Guild) -> discord.Embed:
         "AND total_earned > 0 ORDER BY total_earned DESC, wins DESC, user_id LIMIT 10",
         (guild.id,),
     )
-    lines = [f"{_place(i)} <@{r['user_id']}> · {E('war_coin')} **{r['total_earned']:,}** WC · {rank_label(r['rank'])}"
+    lines = [f"{_place(i)} <@{r['user_id']}> · {E('war_coin')} **{r['total_earned']:,}** WC · {rank_label(guild.id, r['rank'])}"
              for i, r in enumerate(rows)]
     embed = discord.Embed(
         title=f"{E('war_coin')} Top 10 · War Coins Earned",
@@ -29,7 +29,7 @@ def coins_embed(guild: discord.Guild) -> discord.Embed:
                      + ("\n".join(lines) or "*No coins earned yet. Be the first!*")),
         color=config.COLOR_MAIN,
     )
-    embed.set_footer(text=f"{config.BOT_NAME} · updates after every approved result")
+    brand.footer(embed, "updates after every approved result", guild_id=guild.id)
     embed.timestamp = discord.utils.utcnow()
     return embed
 
@@ -40,14 +40,14 @@ def wins_embed(guild: discord.Guild) -> discord.Embed:
         "AND wins > 0 ORDER BY wins DESC, losses ASC, user_id LIMIT 10",
         (guild.id,),
     )
-    lines = [f"{_place(i)} <@{r['user_id']}> · **{r['wins']}W** / {r['losses']}L · {rank_label(r['rank'])}"
+    lines = [f"{_place(i)} <@{r['user_id']}> · **{r['wins']}W** / {r['losses']}L · {rank_label(guild.id, r['rank'])}"
              for i, r in enumerate(rows)]
     embed = discord.Embed(
         title=f"{E('trophy')} Top 10 · Most Wins",
         description="\n".join(lines) or "*No wins recorded yet.*",
         color=config.COLOR_MAIN,
     )
-    embed.set_footer(text=f"{config.BOT_NAME} · updates after every approved result")
+    brand.footer(embed, "updates after every approved result", guild_id=guild.id)
     embed.timestamp = discord.utils.utcnow()
     return embed
 

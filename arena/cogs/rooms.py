@@ -3,6 +3,7 @@
   challenge accepted  ->  bot opens #match-12-alpha-vs-bravo (only the 2 players + staff can see it)
   players chat, the winner uses /result in the room
   result approved / match voided  ->  the room asks an Organizer to close it
+  "Cancel match" confirmed by an Organizer  ->  the room is closed right away (transcript first)
   Organizer: /close  ->  HTML transcript (rules, screenshots, timeline, whole chat) posted in
                          Transcripts, then the room is deleted
 """
@@ -14,7 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .. import config, db, ui, utils
+from .. import brand, config, db, ui, utils
 from ..buttons import btn, make_view
 from ..emojis import E, rank_label
 from ..services import transcript
@@ -54,7 +55,7 @@ async def post(client: discord.Client, m, **kwargs) -> discord.Message | None:
         return None
 
 
-def _org_ping(guild: discord.Guild) -> tuple[str | None, discord.AllowedMentions]:
+def org_ping(guild: discord.Guild) -> tuple[str | None, discord.AllowedMentions]:
     rid = utils.guild_role_id(guild, "role_org")
     if not rid:
         return None, discord.AllowedMentions.none()
@@ -66,10 +67,19 @@ async def ask_to_close(client: discord.Client, m, text: str) -> None:
     guild = client.get_guild(m["guild_id"])
     if room_of(guild, m) is None:
         return
-    ping, allowed = _org_ping(guild)
+    ping, allowed = org_ping(guild)
     await post(client, m, content=ping, allowed_mentions=allowed, embed=utils.notice(
         f"{text}\n\nAn **Organizer** can now use `/close` here to save the transcript and delete this ticket.",
         "info", title=f"{E('stats')} Match #{m['id']} finished"))
+
+
+async def close_cancel_note(client: discord.Client, m, text: str) -> None:
+    """The cancel request is over (confirmed, kept, taken back, a result came in...): take the buttons
+    off the "an Organizer must confirm" message and say what happened."""
+    if not m["cancel_note_message_id"]:
+        return
+    await utils.edit_message(client, m["cancel_note_channel_id"], m["cancel_note_message_id"], view=None,
+                             embed=utils.notice(text, "info", title=f"{E('decline')} Cancel request · Match #{m['id']}"))
 
 
 # ---------------------------------------------------------------- open
@@ -77,8 +87,8 @@ def welcome_embed(m) -> discord.Embed:
     embed = discord.Embed(
         title=f"{E('challenge')} Match #{m['id']} · Match Ticket",
         color=config.COLOR_MAIN,
-        description=(f"<@{m['challenger_id']}> {rank_label(m['challenger_rank'])}\n**VS**\n"
-                     f"<@{m['opponent_id']}> {rank_label(m['opponent_rank'])}\n\n"
+        description=(f"<@{m['challenger_id']}> {rank_label(m['guild_id'], m['challenger_rank'])}\n**VS**\n"
+                     f"<@{m['opponent_id']}> {rank_label(m['guild_id'], m['opponent_rank'])}\n\n"
                      "Only you two and staff can see this ticket. Sort out the lobby here, play, then the "
                      f"**winner** submits the result **in this ticket**:\n`/result` with 1–5 screenshots."),
     )
@@ -92,10 +102,10 @@ def welcome_embed(m) -> discord.Embed:
         embed.add_field(name=f"{E('pending')} Result deadline", value=f"{utils.ts(due, 'f')} ({utils.ts(due)})", inline=False)
     else:
         embed.add_field(name=f"{E('pending')} No time limit", inline=False,
-                        value="Can't find a time to play? Press **Cancel match** below. The other player agrees, "
-                              f"or after {db.get_int(m['guild_id'], 'cancel_wait_hours')}h it's cancelled anyway "
-                              "(unless they submit a win first).")
-    embed.set_footer(text=f"{config.BOT_NAME} · everything here is saved in the transcript")
+                        value="Can't play, or don't want to play this opponent? Press **Cancel match** below and "
+                              "say why. An **Organizer** confirms it: bets are refunded, this ticket closes and the "
+                              "challenge is posted again for the other player.")
+    brand.footer(embed, "everything here is saved in the transcript")
     return embed
 
 
@@ -135,7 +145,7 @@ async def open_room(client: discord.Client, m) -> discord.TextChannel | None:
     try:
         room = await guild.create_text_channel(
             name[:100], category=category, overwrites=overwrites,
-            topic=f"{config.BOT_NAME} · Match #{m['id']} · private room for the two players and staff",
+            topic=f"{brand.name()} · Match #{m['id']} · private room for the two players and staff",
             reason=f"Match #{m['id']} accepted")
     except discord.HTTPException as exc:
         log.warning("Couldn't create room for match %s: %s", m["id"], exc)
@@ -155,6 +165,47 @@ async def open_room(client: discord.Client, m) -> discord.TextChannel | None:
     except discord.HTTPException:
         pass
     return room
+
+
+# ---------------------------------------------------------------- close (transcript + delete)
+async def close_room(client: discord.Client, guild: discord.Guild, m, closer: discord.abc.User, *, wait: bool = False,
+                     on_saved=None) -> str | None:
+    """Save the HTML transcript of a finished match in Transcripts, then delete its ticket.
+    `on_saved(message, size_text)` runs once the transcript is posted (before the delete);
+    `wait` gives people in the ticket a few seconds first. Returns an error message, or None."""
+    if utils.guild_channel(guild, "ch_transcript", fallback=False) is None:
+        return "Set a **Transcripts** channel first: `/setup channels transcripts:`"
+    room = room_of(guild, m)
+    try:
+        chat = await transcript.collect_chat(room) if room else []
+    except discord.HTTPException as exc:
+        return f"I couldn't read the ticket's messages ({exc.text or exc}). I need **Read Message History** there."
+    proofs = await transcript.collect_proofs(client, m)
+
+    if not db.run("UPDATE matches SET closed_at=?, closed_by=? WHERE id=? AND closed_at IS NULL",
+                  (db.now(), closer.id, m["id"])).rowcount:
+        return f"Match #{m['id']} is already closed."
+    db.add_event(m["id"], closer.id, "room_closed")
+    m = dict(db.get_match(m["id"]))
+    events = transcript.load_events(m["id"])
+    page = await asyncio.to_thread(transcript.build_fitting, guild, m, events, chat, proofs,
+                                   closer.id, guild.filesize_limit, transcript.page_info(m))
+    msg = await transcript.post(guild, m, page, closer.id)
+    if msg is None:
+        db.run("UPDATE matches SET closed_at=NULL, closed_by=NULL WHERE id=?", (m["id"],))
+        return ("I couldn't post the transcript (check my permissions in the Transcripts channel). "
+                "The room was **not** deleted.")
+    await utils.log_event(guild, f"📜 {getattr(closer, 'mention', closer.id)} closed Match #{m['id']} · transcript {msg.jump_url}")
+    if on_saved is not None:
+        await on_saved(msg, f"{len(page) / 1024 / 1024:.1f} MB")
+    if room is not None:
+        if wait:
+            await asyncio.sleep(DELETE_DELAY_SECONDS)
+        try:
+            await room.delete(reason=f"Match #{m['id']} closed by {closer}")
+        except discord.HTTPException as exc:
+            await utils.log_error(guild, f"deleting the ticket for Match #{m['id']}", exc)
+    return None
 
 
 # ---------------------------------------------------------------- /close
@@ -187,44 +238,20 @@ class Rooms(commands.Cog):
 
         await interaction.response.defer(thinking=True)
         room = room_of(guild, m)
-        try:
-            chat = await transcript.collect_chat(room) if room else []
-        except discord.HTTPException as exc:
-            await utils.say(interaction, f"I couldn't read the ticket's messages ({exc.text or exc}). "
-                                         "I need **Read Message History** there.", "error")
-            return
-        proofs = await transcript.collect_proofs(self.bot, m)
+        here = room is not None and interaction.channel_id == room.id
 
-        db.run("UPDATE matches SET closed_at=?, closed_by=? WHERE id=? AND closed_at IS NULL",
-               (db.now(), interaction.user.id, m["id"]))
-        db.add_event(m["id"], interaction.user.id, "room_closed")
-        m = dict(db.get_match(m["id"]))
-        events = transcript.load_events(m["id"])
-        page = await asyncio.to_thread(transcript.build_fitting, guild, m, events, chat, proofs,
-                                       interaction.user.id, guild.filesize_limit)
-        msg = await transcript.post(guild, m, page, interaction.user.id)
-        if msg is None:
-            db.run("UPDATE matches SET closed_at=NULL, closed_by=NULL WHERE id=?", (m["id"],))
-            await utils.say(interaction, "I couldn't post the transcript (check my permissions in the Transcripts "
-                                         "channel). The room was **not** deleted.", "error")
-            return
+        async def saved(msg, size):
+            if room is None:
+                await utils.say(interaction, f"Match #{m['id']} closed. Transcript ({size}): {msg.jump_url}", "ok",
+                                title="📜 Transcript saved")
+            else:
+                await utils.say(interaction, f"Transcript ({size}) saved: {msg.jump_url}\n"
+                                             + (f"This ticket will be deleted in **{DELETE_DELAY_SECONDS} seconds**." if here
+                                                else f"Deleting {room.mention} now."), "ok", title="📜 Transcript saved")
 
-        size = f"{len(page) / 1024 / 1024:.1f} MB"
-        await utils.log_event(guild, f"📜 {interaction.user.mention} closed Match #{m['id']} · transcript {msg.jump_url}")
-        if room is None:
-            await utils.say(interaction, f"Match #{m['id']} closed. Transcript ({size}): {msg.jump_url}", "ok",
-                            title="📜 Transcript saved")
-            return
-        here = interaction.channel_id == room.id
-        await utils.say(interaction, f"Transcript ({size}) saved: {msg.jump_url}\n"
-                                     + (f"This ticket will be deleted in **{DELETE_DELAY_SECONDS} seconds**." if here
-                                        else f"Deleting {room.mention} now."), "ok", title="📜 Transcript saved")
-        if here:
-            await asyncio.sleep(DELETE_DELAY_SECONDS)
-        try:
-            await room.delete(reason=f"Match #{m['id']} closed by {interaction.user}")
-        except discord.HTTPException as exc:
-            await utils.log_error(guild, f"deleting the ticket for Match #{m['id']}", exc)
+        err = await close_room(self.bot, guild, m, interaction.user, wait=here, on_saved=saved)
+        if err:
+            await utils.say(interaction, err, "error")
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel):

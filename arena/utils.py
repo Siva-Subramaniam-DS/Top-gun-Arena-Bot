@@ -5,18 +5,42 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from . import config, db
+from . import brand, config, db
 
 log = logging.getLogger("arena.utils")
 
 
 # ---------------------------------------------------------------- time
-def tz() -> ZoneInfo:
+def valid_timezone(name: str | None) -> bool:
+    try:
+        ZoneInfo(name or "")
+        return bool(name)
+    except (ValueError, KeyError, Exception):
+        return False
+
+
+def owner_tz() -> ZoneInfo:
+    """The bot owner's timezone (.env TIMEZONE): backups and anything not tied to one server."""
     return ZoneInfo(config.TIMEZONE)
 
 
-def current_month() -> str:
-    return datetime.now(tz()).strftime("%Y-%m")
+def tz_name(guild_id: int | None = None) -> str:
+    """The server's timezone (/setup role-setup timezone:), else the default from .env."""
+    gid = guild_id or brand.current_guild()
+    name = db.get_setting(gid, "timezone") if gid else None
+    return name if valid_timezone(name) else config.TIMEZONE
+
+
+def tz(guild_id: int | None = None) -> ZoneInfo:
+    return ZoneInfo(tz_name(guild_id))
+
+
+def current_month(guild_id: int | None = None) -> str:
+    return datetime.now(tz(guild_id)).strftime("%Y-%m")
+
+
+def today(guild_id: int | None = None) -> str:
+    return datetime.now(tz(guild_id)).strftime("%Y-%m-%d")
 
 
 def ts(unix: int, style: str = "R") -> str:
@@ -72,6 +96,32 @@ def verification_error(member: discord.abc.User, guild_id: int, you: bool = True
     if _has_role(member, guild_id, "role_unverified") or (verified and not _has_role(member, guild_id, "role_verified")):
         return f"{who} to be **verified** in this server before using the arena."
     return None
+
+
+# ---------------------------------------------------------------- is the arena set up?
+SETUP_NEEDS = [("ch_review", "Result Review channel"), ("ch_results", "Results channel"),
+               ("role_judge", "Judge role"), ("role_org", "Organizer role")]
+
+
+def setup_missing(guild: discord.Guild) -> list[str]:
+    """What still has to be set before players can register and fight (empty = ready)."""
+    out = []
+    for key, label in SETUP_NEEDS:
+        if key.startswith("ch_"):
+            ok = guild_channel(guild, key, fallback=False) is not None
+        else:
+            ok = guild_role_id(guild, key) is not None
+        if not ok:
+            out.append(label)
+    return out
+
+
+def not_ready_text(guild: discord.Guild) -> str | None:
+    missing = setup_missing(guild)
+    if not missing:
+        return None
+    return ("The arena isn't set up yet (missing: " + ", ".join(f"**{m}**" for m in missing) + ").\n"
+            "Ask an admin to run `/setup role-setup` and `/setup channels`.")
 
 
 # ---------------------------------------------------------------- channels / members
@@ -170,13 +220,13 @@ KIND_COLOR = {
 }
 
 
-def notice(text: str, kind: str = "info", *, title: str | None = None) -> discord.Embed:
-    """A small embed in the bot's style. kind: ok / error / warn / info / wait / log."""
+def notice(text: str, kind: str = "info", *, title: str | None = None, guild_id: int | None = None) -> discord.Embed:
+    """A small embed in the bot's style. kind: ok / error / warn / info / wait / log.
+    The footer shows the server's arena name and logo (the server being handled right now if not given)."""
     embed = discord.Embed(description=text[:4096], color=KIND_COLOR.get(kind, config.COLOR_INFO))
     if title:
         embed.title = title[:256]
-    embed.set_footer(text=config.BOT_NAME)
-    return embed
+    return brand.footer(embed, guild_id=guild_id)
 
 
 ERROR_DELETE_AFTER = 20  # seconds: public error replies clean themselves up
@@ -187,7 +237,7 @@ async def say(interaction: discord.Interaction, text: str, kind: str = "info", *
     """Reply to an interaction with an embed (respond, or follow up if already responded).
     Replies are public (no hidden messages). Errors in a server delete themselves after 20s
     so channels don't fill up with "wrong channel" notices."""
-    embed = notice(text, kind, title=title)
+    embed = notice(text, kind, title=title, guild_id=interaction.guild_id)
     if delete_after is None and kind == "error" and interaction.guild is not None and not ephemeral:
         delete_after = ERROR_DELETE_AFTER
     if interaction.response.is_done():
@@ -205,7 +255,7 @@ async def log_event(guild: discord.Guild | None, text: str, kind: str = "log") -
     """One embed per event in the Bot Log channel, if one is set."""
     if guild is None:
         return
-    embed = notice(text, kind)
+    embed = notice(text, kind, guild_id=guild.id)
     embed.timestamp = discord.utils.utcnow()
     await post(guild, "ch_logs", embed=embed)
 

@@ -27,11 +27,11 @@ def restock(guild_id: int) -> None:
     """Reset every item to its monthly amount (leftovers do not carry over)."""
     for item in config.STORE_ITEMS:
         set_remaining(guild_id, item, monthly_stock(guild_id, item))
-    db.set_setting(guild_id, "last_restock", utils.current_month())
+    db.set_setting(guild_id, "last_restock", utils.current_month(guild_id))
 
 
 def restock_if_new_month(guild_id: int) -> bool:
-    if db.get_setting(guild_id, "last_restock") != utils.current_month():
+    if db.get_setting(guild_id, "last_restock") != utils.current_month(guild_id):
         restock(guild_id)
         return True
     return False

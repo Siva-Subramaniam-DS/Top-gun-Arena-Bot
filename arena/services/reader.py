@@ -10,7 +10,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from .. import config
+from .. import config, db, utils
 
 log = logging.getLogger("arena.reader")
 
@@ -71,6 +71,23 @@ class ProfileRead:
 
 
 _client = None
+
+
+def take_daily_read(guild_id: int) -> bool:
+    """Count one screenshot read for this server today. False once READER_DAILY_LIMIT is used up
+    (the player types their details instead)."""
+    limit = config.READER_DAILY_LIMIT
+    if limit <= 0:
+        return True
+    day = utils.today(guild_id)
+    with db.transaction() as c:
+        row = c.execute("SELECT count FROM reader_usage WHERE guild_id=? AND day=?", (guild_id, day)).fetchone()
+        if row is not None and row["count"] >= limit:
+            return False
+        c.execute("INSERT INTO reader_usage (guild_id, day, count) VALUES (?, ?, 1) "
+                  "ON CONFLICT(guild_id, day) DO UPDATE SET count=count+1", (guild_id, day))
+        c.execute("DELETE FROM reader_usage WHERE guild_id=? AND day!=?", (guild_id, day))
+    return True
 
 
 def enabled() -> bool:

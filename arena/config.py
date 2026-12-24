@@ -5,11 +5,18 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-BOT_NAME = "Topgun Arena"
+# The bot's global name. Each server shows its own arena name and logo instead (/setup role-setup).
+BOT_NAME = "Arena Bot"
 TOKEN = os.getenv("DISCORD_TOKEN", "")
 DB_PATH = os.getenv("DB_PATH", "data/arena.db")
+# Default timezone (backups, and servers that haven't picked one with /setup role-setup timezone:)
 TIMEZONE = os.getenv("TIMEZONE", "Asia/Kolkata")
 OWNER_IDS = {int(x) for x in os.getenv("OWNER_IDS", "").replace(" ", "").split(",") if x}
+# Screenshot reads (Gemini) per server per day; past this, players type their details instead. 0 = no limit.
+READER_DAILY_LIMIT = int(os.getenv("READER_DAILY_LIMIT", "50") or 0)
+# When the bot is removed from a server, that server's data is deleted after this many days
+# (adding the bot back before then keeps everything).
+LEFT_GUILD_KEEP_DAYS = 30
 
 # Brand colours
 COLOR_MAIN = 0xE8A33D
@@ -19,7 +26,8 @@ COLOR_WARN = 0xFAA61A
 COLOR_INFO = 0x5865F2
 
 # ---------------------------------------------------------------- ranks
-# index = tier, higher is better
+# The built-in ladder. index = tier, higher is better. A server can use its own ladder of 3-7 ranks
+# instead (/setup role-setup, see ladder.py): always ask ladder.py, never these, for a server's ranks.
 NEWBIE, AMATEUR, VETERAN, ASCENDANT, IMMORTAL = range(5)
 
 RANKS = {
@@ -74,28 +82,12 @@ DEFAULT_SETTINGS = {
     "review_reminder_hours": 6,      # alert staff chat if a result waits this long for review
     "min_bet": 50,                   # every coin match needs a bet of at least this (0 = bets are optional)
     "max_bet": 0,                    # most War Coins a player can bet on one challenge (0 = no limit)
-    "bailout_days": 7,               # a player below min_bet is topped up to min_bet at most once per this many days (0 = off)
-    "cancel_wait_hours": 24,         # "Cancel match": the other player has this long to answer before it goes through
+    "daily_coins": 100,              # /daily: free War Coins once every 24h for a player below min_bet; also the starting coins (0 = off)
     "keep_days": 7,                  # finished matches + coin history are deleted from the database after this
 }
 
 # Roles and channels configured through /setup (stored per server)
 ROLE_KEYS = ["role_judge", "role_org", "role_owner", "role_verified", "role_unverified", "role_player"]
-# Built-in role ids for the Topgun server. Role ids are unique across Discord, so these
-# only ever match in that server; other servers set their own with /setup roles.
-PRESET_ROLE_IDS = {
-    "role_judge": 1484921581292621905,       # Judge
-    "role_org": 1486257224287260764,         # Organizer
-    "role_owner": 1503943942335365163,       # Server Owner
-    "role_verified": 1449919292790542428,    # verified
-    "role_unverified": 1450115092464275456,  # Unverified
-    "role_player": 1580840369204240474,      # Arena Warrior (every approved player)
-    "role_rank_immortal": 1579472857547808819,
-    "role_rank_ascendant": 1579473576787050547,
-    "role_rank_veteran": 1579477216331571342,
-    "role_rank_amateur": 1579477680783364226,
-    "role_rank_newbie": 1579478120619048970,
-}
 RANK_ROLE_KEYS = {tier: f"role_rank_{RANKS[tier]['key']}" for tier in RANKS}
 # key -> (label, what it's for). Order = how /setup view lists them.
 CHANNELS = {
@@ -156,6 +148,7 @@ EMOJI_FALLBACK = {
     "rank_veteran": "🛡️",
     "rank_amateur": "⚔️",
     "rank_newbie": "🌱",
+    "rank_custom": "🎖️",
     "war_coin": "🪙",
     "challenge": "⚔️",
     "win": "✅",

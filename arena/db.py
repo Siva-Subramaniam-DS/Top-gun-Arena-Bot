@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS players (
     reviewed_by     INTEGER,
     reg_source      TEXT,            -- JSON: what the AI read and which fields the player edited/typed
     pending_update  TEXT,            -- JSON: /update-profile waiting for staff
-    bailout_at      INTEGER,         -- last free top-up to min_bet
+    bailout_at      INTEGER,         -- (old) last automatic top-up, replaced by /daily
+    daily_at        INTEGER,         -- last /daily claim
     created_at      INTEGER NOT NULL,
     PRIMARY KEY (guild_id, user_id)
 );
@@ -92,6 +93,9 @@ CREATE TABLE IF NOT EXISTS matches (
     cancel_req_by       INTEGER,          -- player who pressed "Cancel match"
     cancel_req_at       INTEGER,
     cancel_reason       TEXT,
+    cancel_note_channel_id INTEGER,   -- the "an Organizer must confirm" message
+    cancel_note_message_id INTEGER,
+    cancel_reminded     INTEGER,          -- 1 = Organizers were reminded about the cancel request
     -- private match room
     room_channel_id     INTEGER,
     closed_at           INTEGER,
@@ -159,6 +163,27 @@ CREATE TABLE IF NOT EXISTS orders (
     channel_id      INTEGER,
     message_id      INTEGER
 );
+
+-- Each server's arena logo (square PNG). Discord attachment links expire, so the image itself is kept.
+CREATE TABLE IF NOT EXISTS guild_logos (
+    guild_id        INTEGER PRIMARY KEY,
+    image           BLOB    NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+
+-- Servers the bot was removed from: their data is deleted LEFT_GUILD_KEEP_DAYS later.
+CREATE TABLE IF NOT EXISTS guild_presence (
+    guild_id        INTEGER PRIMARY KEY,
+    left_at         INTEGER
+);
+
+-- Screenshot reads per server per day (READER_DAILY_LIMIT)
+CREATE TABLE IF NOT EXISTS reader_usage (
+    guild_id        INTEGER NOT NULL,
+    day             TEXT    NOT NULL,
+    count           INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, day)
+);
 """
 
 _conn: sqlite3.Connection | None = None
@@ -211,6 +236,10 @@ _ADDED_COLUMNS = [
     ("matches", "cancel_req_at", "INTEGER"),
     ("matches", "cancel_reason", "TEXT"),
     ("players", "bailout_at", "INTEGER"),
+    ("players", "daily_at", "INTEGER"),
+    ("matches", "cancel_note_channel_id", "INTEGER"),
+    ("matches", "cancel_note_message_id", "INTEGER"),
+    ("matches", "cancel_reminded", "INTEGER"),
 ]
 
 
@@ -261,8 +290,6 @@ def get_setting(guild_id: int, key: str):
         if key in config.DEFAULT_SETTINGS:
             return int(value)
         return value
-    if key in config.PRESET_ROLE_IDS:
-        return config.PRESET_ROLE_IDS[key]
     return config.DEFAULT_SETTINGS.get(key)
 
 
@@ -340,6 +367,48 @@ def cleanup(guild_id: int, keep_days: int, current_month: str) -> dict:
         out["rejected_players"] = c.execute("DELETE FROM players WHERE guild_id=? AND status='rejected' "
                                             "AND created_at < ?", (guild_id, cutoff)).rowcount
     return out
+
+
+# Every table that holds a server's data (guild_id column), for purge_guild
+GUILD_TABLES = ["match_events", "match_requests", "transactions", "orders", "store_stock", "matches", "players",
+                "guild_logos", "reader_usage", "guild_settings", "guild_presence"]
+
+
+def mark_left(guild_id: int) -> None:
+    run("INSERT INTO guild_presence (guild_id, left_at) VALUES (?, ?) "
+        "ON CONFLICT(guild_id) DO UPDATE SET left_at=COALESCE(guild_presence.left_at, excluded.left_at)",
+        (guild_id, now()))
+
+
+def mark_present(guild_id: int) -> None:
+    run("DELETE FROM guild_presence WHERE guild_id=?", (guild_id,))
+
+
+def known_guilds() -> set[int]:
+    """Every server that has anything stored."""
+    out: set[int] = set()
+    for table in GUILD_TABLES:
+        out |= {r["guild_id"] for r in all_(f"SELECT DISTINCT guild_id FROM {table}")}
+    return out
+
+
+def purge_guild(guild_id: int) -> dict:
+    """Delete everything stored for one server."""
+    out = {}
+    with transaction() as c:
+        for table in GUILD_TABLES:
+            out[table] = c.execute(f"DELETE FROM {table} WHERE guild_id=?", (guild_id,)).rowcount
+    return out
+
+
+def purge_left_guilds(keep_days: int) -> list[int]:
+    """Delete the data of servers the bot left more than `keep_days` ago."""
+    cutoff = now() - keep_days * 86400
+    gone = [r["guild_id"] for r in all_("SELECT guild_id FROM guild_presence WHERE left_at IS NOT NULL AND left_at < ?",
+                                        (cutoff,))]
+    for gid in gone:
+        purge_guild(gid)
+    return gone
 
 
 def vacuum() -> None:
