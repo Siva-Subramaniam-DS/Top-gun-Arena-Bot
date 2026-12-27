@@ -52,11 +52,7 @@ class ArenaButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ta:(?P<a
         except Exception as exc:
             log.exception("Button %s:%s failed", self.action, self.target_id)
             await utils.log_error(interaction.guild, f"button {self.action} #{self.target_id}", exc)
-            msg = "Something went wrong. Please try again or contact staff."
-            if interaction.response.is_done():
-                await utils.say(interaction, msg, "error")
-            else:
-                await utils.say(interaction, msg, "error")
+            await _say_failed(interaction, "Something went wrong. Please try again or contact staff.")
 
 
 def select_handler(action: str):
@@ -95,7 +91,16 @@ class ArenaSelect(discord.ui.DynamicItem[discord.ui.Select], template=r"ts:(?P<a
         except Exception as exc:
             log.exception("Select %s:%s failed", self.action, self.target_id)
             await utils.log_error(interaction.guild, f"menu {self.action} #{self.target_id}", exc)
-            await utils.say(interaction, "Something went wrong. Please try again or contact staff.", "error")
+            await _say_failed(interaction, "Something went wrong. Please try again or contact staff.")
+
+
+async def _say_failed(interaction: discord.Interaction, msg: str) -> None:
+    """Tell the user a button failed. If even that can't be sent (the click was already answered,
+    e.g. by a second copy of the bot, or it timed out), just log it instead of raising again."""
+    try:
+        await utils.say(interaction, msg, "error")
+    except discord.HTTPException as exc:
+        log.warning("Couldn't send the error reply: %s", exc)
 
 
 def make_view(*buttons: discord.ui.Item) -> discord.ui.View:
@@ -128,8 +133,4 @@ class ReasonModal(discord.ui.Modal):
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         log.exception("Modal failed", exc_info=error)
-        msg = "Something went wrong. Please try again."
-        if interaction.response.is_done():
-            await utils.say(interaction, msg, "error")
-        else:
-            await utils.say(interaction, msg, "error")
+        await _say_failed(interaction, "Something went wrong. Please try again.")
