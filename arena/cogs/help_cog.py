@@ -14,6 +14,7 @@ from discord.ext import commands
 from .. import brand, config, db, ladder, utils
 from ..emojis import E, rank_label
 from ..services import economy
+from ..services import players as rank_rules
 from ..services.players import coin_ranks
 from ..services.store import price
 
@@ -89,11 +90,11 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"{_chan(guild, 'ch_registration', 'the Registration channel')}. Staff approve you.\n"
             f"**2.** {c('challenge')} a player in {arena}, or post an **open challenge** and pick who takes it.\n"
             f"**3.** When it's accepted, a private **match ticket** channel opens for the two of you.\n"
-            f"**4.** Play. The **winner** uses {c('result')} in the ticket with 1–5 screenshots.\n"
+            f"**4.** Play. The **winner** uses {c('result')} in the ticket with 1–10 screenshots.\n"
             f"**5.** A Judge and an Organizer check it. The **winner takes both bets**"
             + (f" plus **{s('wc_per_win'):,} WC**" if s("wc_per_win") else "") + ".\n\n"
-            "Nothing expires: if a match can't be played, either player presses **Cancel match** and an "
-            "Organizer confirms it.\n"
+            "Nothing expires: if a match can't be played, either player presses **Cancel match** and a "
+            "Judge confirms it.\n"
             "You need the **verified** role to play.\n"
             + (f"Use {c('profile')}, {c('store')}, {c('leaderboard')} and the other player commands in "
                f"{_chan(guild, 'ch_players', 'Players Chat')}.\n" if db.get_id(gid, "ch_players") else "")
@@ -167,17 +168,28 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
         top = ladder.top(gid)
         mid = ladder.count(gid) // 2
         mid_names = [ladder.name(gid, t) for t in sorted(coin_ranks(gid, mid), reverse=True)]
-        embed.add_field(name="Example", inline=False, value=(
-            f"A {rank_label(gid, top)} posts an open challenge with a 100 WC bet.\n"
-            f"• A {rank_label(gid, top - 1)} requests: a **coin match**, winner takes 200 WC.\n"
-            f"• A {rank_label(gid, top - 2)} requests: the poster sees **Levels not compatible for earning "
-            f"coins**. Approve = a rank-only match, no bet. Reject = the challenge stays open."))
+        any_rank = rank_rules.COIN_RANK_GAP is None
+        if any_rank:
+            embed.add_field(name="Example", inline=False, value=(
+                f"A {rank_label(gid, top)} posts an open challenge with a 100 WC bet.\n"
+                f"• Anyone can request it, from {rank_label(gid, 0)} up: the poster **Approves** one and the "
+                f"winner takes 200 WC.\n• **Reject** = the challenge stays open for others."))
+            coins_rule = f"{E('war_coin')} **Any rank can bet against any rank.** "
+        else:
+            embed.add_field(name="Example", inline=False, value=(
+                f"A {rank_label(gid, top)} posts an open challenge with a 100 WC bet.\n"
+                f"• A {rank_label(gid, top - 1)} requests: a **coin match**, winner takes 200 WC.\n"
+                f"• A {rank_label(gid, top - 2)} requests: the poster sees **Levels not compatible for earning "
+                f"coins**. Approve = a rank-only match, no bet. Reject = the challenge stays open."))
+            coins_rule = (f"{E('war_coin')} **Coins only within one rank:** a {rank_label(gid, mid)} plays "
+                          f"{', '.join(mid_names[:-1])} and {mid_names[-1]} players for coins. "
+                          f"Anyone further away can still play: ranks move, but **no coins and no "
+                          f"bet**. You're warned first (\"Levels not compatible for earning coins. Do you wish to continue?\").\n")
         embed.add_field(name="Who you can fight", inline=False, value=(
-            f"{E('war_coin')} **Coins only within one rank:** a {rank_label(gid, mid)} plays "
-            f"{', '.join(mid_names[:-1])} and {mid_names[-1]} players for coins. "
-            f"Anyone further away can still play: ranks move, but **no coins and no "
-            f"bet**. You're warned first (\"Levels not compatible for earning coins. Do you wish to continue?\").\n"
-            f"{E('pending')} **One match at a time:** you can't send or accept a challenge while you're playing one. "
+            coins_rule
+            + (f"{E('pending')} **{s('player_daily_limit')} matches a day** per player (resets at midnight, "
+               f"{utils.tz_name(gid)} time). Cancelled matches don't count.\n" if s("player_daily_limit") else "")
+            + f"{E('pending')} **One match at a time:** you can't send or accept a challenge while you're playing one. "
             "Results waiting for staff don't count.\n"
             f"{E('pending')} **One waiting challenge at a time.** When you join a match, your waiting challenge "
             "is withdrawn automatically.\n"
@@ -191,7 +203,7 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             "posts the rules and pings you both plus the Judges and Organizers. Only the two players and staff can "
             "see it. Use it to sort out the lobby. Everything in it is saved in the transcript.\n\n"
             "**Submitting the result**\n"
-            f"The **winner** uses {c('result')} **in the ticket** with 1–5 screenshots "
+            f"The **winner** uses {c('result')} **in the ticket** with 1–10 screenshots "
             f"(or {c('result')} `match:<number>` in {arena}).\n"
             + (f"You have **{hours}h** after accepting. You'll get a reminder {s('deadline_reminder_hours')}h before. "
                f"With no result, the match is closed with no coins paid and bets refunded.\n\n" if hours else
@@ -222,8 +234,10 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"{E('war_coin')} Every coin match has a bet of at least **{s('min_bet'):,} WC** from each player. "
             f"The **winner takes both**"
             + (f", plus **{s('wc_per_win'):,} WC** from the arena" if s("wc_per_win") else "") + ".\n"
-            f"Coins only between players **within one rank** of each other. Further apart: no coins, no bet.\n"
-            f"The coins leaderboard ranks **total earned**, so spending doesn't drop you.\n\n"
+            + ("Any rank can bet against any rank.\n" if rank_rules.COIN_RANK_GAP is None else
+               "Coins only between players **within one rank** of each other. Further apart: no coins, no bet.\n")
+            + ("" if s("max_bet") else "No limit on the bet: bet as much as you both have.\n")
+            + f"The coins leaderboard ranks **total earned**, so spending doesn't drop you.\n\n"
             f"**Broke? Use {c('daily')}**\n"
             f"New players start with **{s('daily_coins'):,} WC**. Below **{economy.daily_floor(gid):,} WC** (too low to "
             f"bet)? {c('daily')} gives you **{s('daily_coins'):,} WC** free, once every 24h. It doesn't work while you "
@@ -250,7 +264,9 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             + f"\n\n{E('rank_up')} **{need} wins in a row** = rank up\n"
             f"{E('rank_down')} **{need} losses in a row** = rank down\n"
             f"Your streak resets after every rank change. Rank-ups are announced, and your rank role updates automatically.\n"
-            f"Rank-only matches (players 2+ ranks apart, no coins) still count for streaks and ranks.\n\n"
+            + ("" if rank_rules.COIN_RANK_GAP is None else
+               "Rank-only matches (players 2+ ranks apart, no coins) still count for streaks and ranks.\n")
+            + "\n"
             f"**Your stats**\n"
             f"{c('profile')}: rank, coins, record, win rate, streaks (add `player:` to see someone else)\n"
             f"{c('history')}: recent completed matches\n"
@@ -274,10 +290,10 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"Disputes come back to stage 1 and are flagged in Staff Chat. Results waiting more than "
             f"{s('review_reminder_hours')}h ping staff.\n\n"
             f"**Live matches**\n"
-            f"A player who presses **Cancel match** pings the Organizers with a reason. **Confirm cancel** refunds the "
-            f"bets, closes the ticket with its transcript and re-posts the other player's challenge; **Keep match** "
+            f"A player who presses **Cancel match** pings the Judges with a reason. A Judge (or Organizer) presses **Confirm cancel**, which refunds the "
+            f"bets, closes the ticket with its transcript and re-posts the other player's challenge, or **Keep match**, which "
             f"keeps it on. You can't decide on your own match. Waiting over {s('review_reminder_hours')}h pings "
-            f"Organizers again. Use {c('admin void')} for abandoned or disputed matches. "
+            f"the Judges again. Use {c('admin void')} for abandoned or disputed matches. "
             f"Who takes an open challenge is the poster's call, not staff's.\n\n"
             f"**Closing match tickets** (Organizer)\n"
             f"Use {c('close')} in a finished room, or {c('close')} `match:<number>` anywhere. The match must be "
@@ -345,7 +361,7 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"{c('setup view')} {c('setup post-leaderboard')}"))
         embed.add_field(name="Buttons", inline=False, value=(
             "**Accept / Decline / Cancel** on challenges · **Request to fight** and **Approve / Reject** on open "
-            "challenges · **Cancel match** in tickets, then **Confirm cancel / Keep match** (Organizer) · **Dispute** in the loser's DM · "
+            "challenges · **Cancel match** in tickets, then **Confirm cancel / Keep match** (Judge or Organizer) · **Dispute** in the loser's DM · "
             "Judge / Organizer review buttons · **Approve / Reject** and **Change placement** on registrations · "
             "**Approve / Reject** profile updates · **Sync roles now** on the role check · "
             "**Delivered / Refund** orders"))

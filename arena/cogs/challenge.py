@@ -3,10 +3,11 @@
 Direct challenge:  /challenge ... opponent:@player   ->  they Accept or Decline (Decline deletes it)
 Open challenge:    /challenge ... (no opponent)       ->  anyone presses "Request to fight", the poster
                    Approves one (the match starts) or Rejects (the challenge stays open for others)
-Coins:             only between players at most one rank apart. Further apart the match still counts
-                   for ranks, but nobody earns coins and there's no bet (both sides are warned first).
+Coins:             any two players can bet, whatever their ranks (players.COIN_RANK_GAP = None). With a
+                   gap set, players further apart still play for ranks, but with no coins and no bet.
+Daily limit:       each player plays at most player_daily_limit matches a day (server time).
 Waiting challenges never expire. Live matches have no deadline either: a player who can't play presses
-"Cancel match" in the ticket; the Organizers are pinged and confirm it (bets refunded, ticket closed), and the
+"Cancel match" in the ticket; the Judges are pinged and a Judge (or Organizer) confirms it (bets refunded, ticket closed), and the
 challenge is posted again as an open challenge for the other player.
 """
 import random
@@ -75,6 +76,33 @@ def pair_error(guild_id: int, a: int, b: int, *, exclude: int | None = None, inc
     return None
 
 
+PLAYED_STATUSES = ("accepted", "submitted", "judged", "approved")  # cancelled / voided matches don't count
+
+
+def played_today(guild_id: int, user_id: int, exclude: int | None = None) -> int:
+    """Matches this player started today (server time)."""
+    start, _ = utils.day_bounds(guild_id)
+    return db.one(
+        f"SELECT COUNT(*) AS n FROM matches WHERE guild_id=? AND id!=? "
+        f"AND status IN ({','.join('?' * len(PLAYED_STATUSES))}) AND (challenger_id=? OR opponent_id=?) "
+        "AND COALESCE(started_at, accepted_at) >= ?",
+        (guild_id, exclude or 0, *PLAYED_STATUSES, user_id, user_id, start))["n"]
+
+
+def daily_error(guild_id: int, user_id: int, *, you: bool = True, exclude: int | None = None) -> str | None:
+    """Each player plays at most player_daily_limit matches a day."""
+    limit = db.get_int(guild_id, "player_daily_limit")
+    if limit <= 0:
+        return None
+    played = played_today(guild_id, user_id, exclude)
+    if played < limit:
+        return None
+    who = "You've" if you else f"<@{user_id}> has"
+    _, reset = utils.day_bounds(guild_id)
+    return (f"{E('pending')} {who} already played **{played}** match{'es' if played != 1 else ''} today "
+            f"(limit **{limit}** a day). New matches open {utils.ts(reset)}.")
+
+
 def coins_short(guild_id: int, user_id: int, need: int, *, you: bool = True) -> str | None:
     """Not enough coins for a bet? Says so, and points a broke player to /daily."""
     p = db.get_player(guild_id, user_id)
@@ -90,13 +118,17 @@ def coins_short(guild_id: int, user_id: int, need: int, *, you: bool = True) -> 
 
 
 def open_ping(guild: discord.Guild, poster_rank: int) -> tuple[str | None, discord.AllowedMentions]:
-    """Mention the rank roles that play this poster for coins (or the player role if rank
-    roles aren't set up)."""
+    """Mention the rank roles that play this poster for coins, or the player role when every rank
+    can (or rank roles aren't set up)."""
     ids = ladder.role_ids(guild.id)
-    role_ids = [ids.get(t) for t in sorted(coin_ranks(guild.id, poster_rank), reverse=True)]
-    role_ids = [r for r in role_ids if r and guild.get_role(r) is not None]
-    if not role_ids and (pr := utils.guild_role_id(guild, "role_player")):
-        role_ids = [pr]
+    tiers = sorted(coin_ranks(guild.id, poster_rank), reverse=True)
+    player_role = utils.guild_role_id(guild, "role_player")
+    if len(tiers) >= ladder.count(guild.id) and player_role:  # every rank: one ping instead of all of them
+        role_ids = [player_role]
+    else:
+        role_ids = [r for r in (ids.get(t) for t in tiers) if r and guild.get_role(r) is not None]
+        if not role_ids and player_role:
+            role_ids = [player_role]
     if not role_ids:
         return None, discord.AllowedMentions.none()
     return (" ".join(f"<@&{r}>" for r in role_ids),
@@ -138,7 +170,7 @@ def live_view(match_id: int) -> discord.ui.View:
 
 
 def cancel_org_view(match_id: int) -> discord.ui.View:
-    """Under a cancel request: the Organizer decides, the player who asked can take it back."""
+    """Under a cancel request: a Judge (or Organizer) decides, the player who asked can take it back."""
     return make_view(
         btn("mc_okc", match_id, "Confirm cancel", discord.ButtonStyle.danger, E("accept")),
         btn("mc_keep", match_id, "Keep match", discord.ButtonStyle.success, E("challenge")),
@@ -252,6 +284,9 @@ def _taker_error(member: discord.abc.Snowflake, m, *, new_request: bool) -> str 
         if busy := busy_match(gid, uid, exclude=m["id"]):
             who = "You're" if uid == member.id else f"<@{uid}> is"
             return f"{E('pending')} {who} playing match **#{busy['id']}** right now. One match at a time."
+    for uid in (member.id, m["challenger_id"]):
+        if err := daily_error(gid, uid, you=uid == member.id and new_request, exclude=m["id"]):
+            return err
     if new_request:
         old = db.one("SELECT status FROM match_requests WHERE match_id=? AND user_id=? AND status IN ('pending','rejected','blocked') "
                      "ORDER BY status='pending' DESC LIMIT 1", (m["id"], member.id))
@@ -299,8 +334,8 @@ def _lock_in(c, m, opponent_id: int) -> None:
     a_rank = ranks.get(m["challenger_id"], m["challenger_rank"])
     b_rank = ranks.get(opponent_id, m["opponent_rank"])
     no_coins = 0 if coins_allowed(a_rank, b_rank) else 1
-    c.execute("UPDATE matches SET challenger_rank=?, opponent_rank=?, no_coins=?, bet=CASE WHEN ?=1 THEN 0 ELSE bet END "
-              "WHERE id=?", (a_rank, b_rank, no_coins, no_coins, m["id"]))
+    c.execute("UPDATE matches SET challenger_rank=?, opponent_rank=?, no_coins=?, bet=CASE WHEN ?=1 THEN 0 ELSE bet END, "
+              "started_at=? WHERE id=?", (a_rank, b_rank, no_coins, no_coins, db.now(), m["id"]))
     bets.hold(c, c.execute("SELECT * FROM matches WHERE id=?", (m["id"],)).fetchone())
 
 
@@ -361,6 +396,8 @@ class Challenge(commands.Cog):
         if waiting := waiting_challenge(gid, member.id):
             return (f"{E('pending')} Your challenge **#{waiting['id']}** is still waiting. "
                     "Cancel it from its card first: one challenge at a time."), None
+        if err := daily_error(gid, member.id):
+            return err, None
 
         b = None
         if opponent is not None:
@@ -372,6 +409,8 @@ class Challenge(commands.Cog):
             if busy := busy_match(gid, opponent.id):
                 return (f"{E('pending')} {opponent.mention} is playing match **#{busy['id']}** right now. "
                         "Challenge them when it's over."), None
+            if err := daily_error(gid, opponent.id, you=False):
+                return err, None
         coin_match = b is None or coins_allowed(a["rank"], b["rank"])
 
         note = ""
@@ -556,6 +595,9 @@ async def accept(interaction: discord.Interaction, match_id: int):
             await utils.say(interaction, f"<@{uid}> is already playing match **#{other['id']}**. "
                                          "One match at a time: finish that one first.", "error")
             return
+        if err := daily_error(m["guild_id"], uid, you=uid == interaction.user.id, exclude=match_id):
+            await utils.say(interaction, f"{err}\nThe challenge stays open.", "error")
+            return
     if m["bet"]:
         for uid in (m["opponent_id"], m["challenger_id"]):
             if err := coins_short(m["guild_id"], uid, m["bet"], you=uid == interaction.user.id):
@@ -592,7 +634,7 @@ async def accept(interaction: discord.Interaction, match_id: int):
     await utils.safe_dm(interaction.client, m["challenger_id"], embed=discord.Embed(
         title=f"{E('challenge')} Challenge accepted!", color=config.COLOR_OK,
         description=f"<@{m['opponent_id']}> accepted Match **#{match_id}**. Go play in {where}!\n"
-                    f"Winner submits the result with `/result` and 1–5 screenshots.{stake_line(m)}"))
+                    f"Winner submits the result with `/result` and 1–10 screenshots.{stake_line(m)}"))
     if room is None and interaction.guild is not None:
         await utils.say(interaction, "I couldn't open a match ticket (I need **Manage Channels** and **Manage Roles**). "
                                      "Play as normal and submit with `/result` in the Arena channel.", "warn")
@@ -755,7 +797,7 @@ async def approve_request(interaction: discord.Interaction, request_id: int):
     await utils.safe_dm(interaction.client, r["user_id"], embed=discord.Embed(
         title=f"{E('challenge')} Request approved!", color=config.COLOR_OK,
         description=f"<@{m['challenger_id']}> picked you for Match **#{m['id']}**. Go play in {where}!\n"
-                    f"Winner submits the result with `/result` and 1–5 screenshots.{stake_line(m)}"))
+                    f"Winner submits the result with `/result` and 1–10 screenshots.{stake_line(m)}"))
     if room is None and interaction.guild is not None:
         await utils.say(interaction, "I couldn't open a match ticket (I need **Manage Channels** and **Manage Roles**). "
                                      "Play as normal and submit with `/result` in the Arena channel.", "warn")
@@ -799,7 +841,7 @@ async def withdraw_request(interaction: discord.Interaction, request_id: int):
     await refresh_match_card(interaction.client, m["id"])
 
 
-# ---------------------------------------------------------------- live match: Cancel match (Organizer confirms)
+# ---------------------------------------------------------------- live match: Cancel match (a Judge confirms)
 async def cancel_live_match(client: discord.Client, match_id: int, how: str, actor_id: int | None,
                             *, ask_close: bool = True) -> bool:
     """Cancel an accepted match that has a cancel request. Refunds bets. False if it already changed."""
@@ -843,7 +885,7 @@ def _clear_cancel(match_id: int, by: int | None = None) -> bool:
 
 
 async def repost_challenge(client: discord.Client, old, poster_id: int, blocked_id: int) -> int | None:
-    """After an Organizer confirmed a cancel: post the challenge again as an open challenge for the player
+    """After a Judge / Organizer confirmed a cancel: post the challenge again as an open challenge for the player
     who didn't cancel (same rules and bet). The player who cancelled can't take it. Returns the new match id."""
     gid = old["guild_id"]
     guild = client.get_guild(gid)
@@ -916,7 +958,7 @@ async def ask_cancel(interaction: discord.Interaction, match_id: int):
         return
     if m["cancel_req_by"]:
         who = "You already asked" if m["cancel_req_by"] == uid else f"<@{m['cancel_req_by']}> already asked"
-        await utils.say(interaction, f"{who} to cancel this match. Waiting for an **Organizer** to confirm.", "error")
+        await utils.say(interaction, f"{who} to cancel this match. Waiting for a **Judge** to confirm.", "error")
         return
 
     async def done(inter: discord.Interaction, reason: str):
@@ -931,7 +973,7 @@ async def ask_cancel(interaction: discord.Interaction, match_id: int):
         guild = inter.guild or inter.client.get_guild(m2["guild_id"])
         title = f"{E('decline')} Cancel request · Match #{match_id}"
         embed = utils.notice(ui.cancel_request_text(m2), "warn", title=title)
-        ping, allowed = rooms.org_ping(guild)
+        ping, allowed = rooms.judge_ping(guild)
         room = rooms.room_of(guild, m2)
         note = None
         if room is not None and inter.channel_id == room.id:  # asked in the ticket: the request goes right here
@@ -950,32 +992,32 @@ async def ask_cancel(interaction: discord.Interaction, match_id: int):
                                                   allowed_mentions=allowed)
                 note = await inter.original_response()
             else:
-                await utils.say(inter, f"{E('pending')} Sent to the Organizers: {note.jump_url}", "ok",
+                await utils.say(inter, f"{E('pending')} Sent to the Judges: {note.jump_url}", "ok",
                                 title=title)
         db.run("UPDATE matches SET cancel_note_channel_id=?, cancel_note_message_id=? WHERE id=?",
                (note.channel.id, note.id, match_id))
         why = f"\nReason: *{reason}*" if reason else ""
         await utils.safe_dm(inter.client, _other(m2, inter.user.id), embed=utils.notice(
-            f"<@{inter.user.id}> asked to cancel Match **#{match_id}**.{why}\nAn **Organizer** will decide. "
+            f"<@{inter.user.id}> asked to cancel Match **#{match_id}**.{why}\nA **Judge** will decide. "
             "If you already won, submit `/result` now.", "warn", title=title))
         await refresh_match_card(inter.client, match_id)
 
     await interaction.response.send_modal(ReasonModal(
-        f"Cancel Match #{match_id}", "Why? (the Organizers see it)", done, required=True,
+        f"Cancel Match #{match_id}", "Why? (the Judges see it)", done, required=True,
         placeholder="e.g. I don't want to play this opponent / our times don't match"))
 
 
 async def _org_guard(interaction: discord.Interaction, match_id: int):
-    """An Organizer answering a cancel request on someone else's match. Returns the match, or None."""
+    """A Judge or Organizer answering a cancel request on someone else's match. Returns the match, or None."""
     m = db.get_match(match_id)
     if m is None or m["status"] != "accepted" or not m["cancel_req_by"]:
         await utils.say(interaction, "There's no cancel request waiting on this match.", "error")
         return None
-    if not utils.is_org(interaction.user, m["guild_id"]):
-        await utils.say(interaction, "Only an **Organizer** can answer a cancel request.", "error")
+    if not utils.is_staff(interaction.user, m["guild_id"]):
+        await utils.say(interaction, "Only a **Judge** or **Organizer** can answer a cancel request.", "error")
         return None
     if interaction.user.id in (m["challenger_id"], m["opponent_id"]):
-        await utils.say(interaction, "You're playing in this match, so another Organizer has to decide.", "error")
+        await utils.say(interaction, "You're playing in this match, so another Judge has to decide.", "error")
         return None
     return m
 
@@ -988,7 +1030,7 @@ async def confirm_cancel(interaction: discord.Interaction, match_id: int):
     client, org = interaction.client, interaction.user
     asker, other = m["cancel_req_by"], _other(m, m["cancel_req_by"])
     reason = f" ({m['cancel_reason']})" if m["cancel_reason"] else ""
-    how = f"<@{asker}> asked to cancel{reason}, confirmed by Organizer {org.mention}"
+    how = f"<@{asker}> asked to cancel{reason}, confirmed by {org.mention}"
     await interaction.response.defer()
     if not await cancel_live_match(client, match_id, how, org.id, ask_close=False):
         await utils.say(interaction, "This match changed while you were answering.", "error")
@@ -1031,13 +1073,13 @@ async def keep_match(interaction: discord.Interaction, match_id: int):
     if interaction.channel_id != m["room_channel_id"]:
         await rooms.post(interaction.client, m, embed=utils.notice(text, "ok"))
     await utils.safe_dm(interaction.client, asker, embed=utils.notice(
-        f"An Organizer didn't cancel Match **#{match_id}**. It's still on.", "info"))
+        f"Staff didn't cancel Match **#{match_id}**. It's still on.", "info"))
     await refresh_match_card(interaction.client, match_id)
 
 
 @handler("mc_yes")
 async def old_agree_button(interaction: discord.Interaction, match_id: int):
-    """'Agree to cancel' on messages from before Organizers decided: hand the request to them."""
+    """'Agree to cancel' on messages from before staff decided: hand the request to the Judges."""
     m = db.get_match(match_id)
     if m is None or m["status"] != "accepted" or not m["cancel_req_by"]:
         await utils.say(interaction, "There's no cancel request waiting on this match.", "error")
@@ -1045,14 +1087,14 @@ async def old_agree_button(interaction: discord.Interaction, match_id: int):
     await interaction.response.edit_message(view=None)
     guild = interaction.client.get_guild(m["guild_id"])
     if not m["cancel_note_message_id"] and guild is not None:
-        ping, allowed = rooms.org_ping(guild)
+        ping, allowed = rooms.judge_ping(guild)
         kw = dict(content=ping, allowed_mentions=allowed, view=cancel_org_view(match_id),
                   embed=utils.notice(ui.cancel_request_text(m), "warn", title=f"{E('decline')} Cancel request · Match #{match_id}"))
         note = await rooms.post(interaction.client, m, **kw) or await utils.post(guild, "ch_staff", **kw)
         if note is not None:
             db.run("UPDATE matches SET cancel_note_channel_id=?, cancel_note_message_id=? WHERE id=?",
                    (note.channel.id, note.id, match_id))
-    await utils.say(interaction, "Cancel requests are now decided by an **Organizer**. They've been asked.", "info")
+    await utils.say(interaction, "Cancel requests are now decided by a **Judge**. They've been asked.", "info")
 
 
 @handler("mc_back")

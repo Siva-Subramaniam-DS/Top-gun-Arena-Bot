@@ -6,6 +6,7 @@ from discord.ext import commands
 from .. import brand, config, db, ladder, ui, utils
 from ..emojis import E
 from ..services import economy, leaderboard
+from ..services import players as rank_rules
 from ..services.store import price
 from ..utils import ts
 
@@ -194,18 +195,21 @@ class Profile(commands.Cog):
                 f"`/challenge tier class opponent:@player` (+ map, bet, best-of…) sends a 1v1 to their DMs.\n"
                 f"Leave `opponent` empty for an **open challenge**: anyone can ask to take it, you **Approve** "
                 f"one or **Reject** (it stays open).\n"
-                f"**Coins only within one rank.** Further apart you can still play for rank, with no coins.\n"
+                + ("**Any rank can bet against any rank**, no limit on the bet.\n" if rank_rules.COIN_RANK_GAP is None
+                   else "**Coins only within one rank.** Further apart you can still play for rank, with no coins.\n")
                 + (f"Challenges wait **{db.get_int(gid, 'challenge_expiry_minutes')} min** for an answer.\n"
                    if db.get_int(gid, 'challenge_expiry_minutes') else "Challenges don't expire: cancel yours any time before it's accepted.\n")
-                + f"**One match at a time**, one waiting challenge at a time. "
-                f"Max **{db.get_int(gid, 'pair_daily_limit')}** matches vs the same player per 24h.\n"
+                + "**One match at a time**, one waiting challenge at a time. "
+                + (f"Max **{db.get_int(gid, 'player_daily_limit')}** matches a day per player. "
+                   if db.get_int(gid, "player_daily_limit") else "")
+                + f"Max **{db.get_int(gid, 'pair_daily_limit')}** matches vs the same player per 24h.\n"
                 f"On accept, a **private match room** opens for you two. "
-                + ("No time limit: if you can't (or won't) play, press **Cancel match** and say why. An **Organizer** "
+                + ("No time limit: if you can't (or won't) play, press **Cancel match** and say why. A **Judge** "
                    "confirms it, the bets are refunded and the challenge is posted again for the other player.\n\n"
                    if not db.get_int(gid, "result_timeout_hours") else
                    f"Submit the result within **{db.get_int(gid, 'result_timeout_hours')}h**.\n\n")
                 + f"**{E('judge')} Results**\n"
-                f"The winner submits `/result` in the room with 1–5 screenshots.\n"
+                f"The winner submits `/result` in the room with 1–10 screenshots.\n"
                 f"A **Judge** confirms it, then an **Organizer** gives final approval.\n"
                 f"The loser can **Dispute** from DMs if it's wrong.\n\n"
                 f"**{E('war_coin')} Rewards**\n"

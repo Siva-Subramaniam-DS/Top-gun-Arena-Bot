@@ -240,6 +240,7 @@ _ADDED_COLUMNS = [
     ("matches", "cancel_note_channel_id", "INTEGER"),
     ("matches", "cancel_note_message_id", "INTEGER"),
     ("matches", "cancel_reminded", "INTEGER"),
+    ("matches", "started_at", "INTEGER"),   # when the match went live (accepted_at resets on a rejected result)
 ]
 
 

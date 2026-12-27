@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from arena import brand, config, db, emojis, utils
+from arena import brand, config, db, emojis, topgun, utils
 from arena.buttons import ArenaButton, ArenaSelect
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -30,6 +30,10 @@ COGS = [
 class ArenaTree(app_commands.CommandTree):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         brand.use(interaction.guild_id)  # footers and times follow the server the command is used in
+        if interaction.guild is not None and not topgun.allowed(interaction.guild):
+            # private to Topgun (it leaves other servers as soon as it sees them)
+            await interaction.response.send_message("This bot is private to the **Topgun** server.", ephemeral=True)
+            return False
         return True
 
 

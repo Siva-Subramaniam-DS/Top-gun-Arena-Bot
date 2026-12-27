@@ -3,7 +3,7 @@
   challenge accepted  ->  bot opens #match-12-alpha-vs-bravo (only the 2 players + staff can see it)
   players chat, the winner uses /result in the room
   result approved / match voided  ->  the room asks an Organizer to close it
-  "Cancel match" confirmed by an Organizer  ->  the room is closed right away (transcript first)
+  "Cancel match" confirmed by a Judge/Organizer  ->  the room is closed right away (transcript first)
   Organizer: /close  ->  HTML transcript (rules, screenshots, timeline, whole chat) posted in
                          Transcripts, then the room is deleted
 """
@@ -55,27 +55,28 @@ async def post(client: discord.Client, m, **kwargs) -> discord.Message | None:
         return None
 
 
-def org_ping(guild: discord.Guild) -> tuple[str | None, discord.AllowedMentions]:
-    rid = utils.guild_role_id(guild, "role_org")
+def judge_ping(guild: discord.Guild) -> tuple[str | None, discord.AllowedMentions]:
+    """Ping the Judge role (cancel requests). Organizers aren't pinged in tickets."""
+    rid = utils.guild_role_id(guild, "role_judge")
     if not rid:
         return None, discord.AllowedMentions.none()
     return f"<@&{rid}>", discord.AllowedMentions(roles=[discord.Object(rid)], users=False)
 
 
 async def ask_to_close(client: discord.Client, m, text: str) -> None:
-    """Match finished: tell the room and ping Organizers to /close it."""
+    """Match finished: tell the room an Organizer can /close it (no ping: the Organizer who approved
+    the result already knows)."""
     guild = client.get_guild(m["guild_id"])
     if room_of(guild, m) is None:
         return
-    ping, allowed = org_ping(guild)
-    await post(client, m, content=ping, allowed_mentions=allowed, embed=utils.notice(
+    await post(client, m, allowed_mentions=discord.AllowedMentions.none(), embed=utils.notice(
         f"{text}\n\nAn **Organizer** can now use `/close` here to save the transcript and delete this ticket.",
         "info", title=f"{E('stats')} Match #{m['id']} finished"))
 
 
 async def close_cancel_note(client: discord.Client, m, text: str) -> None:
     """The cancel request is over (confirmed, kept, taken back, a result came in...): take the buttons
-    off the "an Organizer must confirm" message and say what happened."""
+    off the "a Judge must confirm" message and say what happened."""
     if not m["cancel_note_message_id"]:
         return
     await utils.edit_message(client, m["cancel_note_channel_id"], m["cancel_note_message_id"], view=None,
@@ -90,7 +91,7 @@ def welcome_embed(m) -> discord.Embed:
         description=(f"<@{m['challenger_id']}> {rank_label(m['guild_id'], m['challenger_rank'])}\n**VS**\n"
                      f"<@{m['opponent_id']}> {rank_label(m['guild_id'], m['opponent_rank'])}\n\n"
                      "Only you two and staff can see this ticket. Sort out the lobby here, play, then the "
-                     f"**winner** submits the result **in this ticket**:\n`/result` with 1–5 screenshots."),
+                     f"**winner** submits the result **in this ticket**:\n`/result` with 1–10 screenshots."),
     )
     embed.add_field(name=f"{E('stats')} Match rules", value=ui.rules_text(m)[:1024], inline=False)
     if m["no_coins"]:
@@ -103,7 +104,7 @@ def welcome_embed(m) -> discord.Embed:
     else:
         embed.add_field(name=f"{E('pending')} No time limit", inline=False,
                         value="Can't play, or don't want to play this opponent? Press **Cancel match** below and "
-                              "say why. An **Organizer** confirms it: bets are refunded, this ticket closes and the "
+                              "say why. A **Judge** confirms it: bets are refunded, this ticket closes and the "
                               "challenge is posted again for the other player.")
     brand.footer(embed, "everything here is saved in the transcript")
     return embed
@@ -155,8 +156,8 @@ async def open_room(client: discord.Client, m) -> discord.TextChannel | None:
     db.run("UPDATE matches SET room_channel_id=? WHERE id=?", (room.id, m["id"]))
     db.add_event(m["id"], None, "room_opened", f"#{room.name}")
     m = db.get_match(m["id"])
-    # ping both players + the Judge and Organizer roles
-    role_ids = [rid for rid in (utils.guild_role_id(guild, "role_judge"), utils.guild_role_id(guild, "role_org")) if rid]
+    # ping both players + the Judge role (Organizers can see the ticket, but aren't pinged)
+    role_ids = [rid for rid in (utils.guild_role_id(guild, "role_judge"),) if rid]
     ping = " ".join([f"<@{m['challenger_id']}>", f"<@{m['opponent_id']}>"] + [f"<@&{rid}>" for rid in role_ids])
     try:
         await room.send(content=ping, embed=welcome_embed(m), allowed_mentions=discord.AllowedMentions(

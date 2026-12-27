@@ -108,9 +108,10 @@ def match_card(m: sqlite3.Row) -> discord.Embed:
     if status == "pending" and is_open_call(m):
         waiting = pending_requests(m["id"])
         text = (f"{vs}\n\n{E('pending')} Waiting for a taker. {expiry_text(m)}\n"
-                f"Press **Request to fight**: <@{a}> picks who plays.\n"
-                f"{E('war_coin')} Coins only vs {coin_ranks_text(gid, m['challenger_rank'])}. "
-                "Anyone else can still play for rank, without coins.")
+                f"Press **Request to fight**: <@{a}> picks who plays.")
+        if len(coin_ranks(gid, m["challenger_rank"])) < ladder.count(gid):
+            text += (f"\n{E('war_coin')} Coins only vs {coin_ranks_text(gid, m['challenger_rank'])}. "
+                     "Anyone else can still play for rank, without coins.")
         if waiting:
             text += f"\n\n{E('pending')} **{waiting}** request{'s' if waiting != 1 else ''} waiting for <@{a}>."
         embed = discord.Embed(title=f"{E('challenge')} Open Challenge · Match #{m['id']}", color=config.COLOR_MAIN,
@@ -127,14 +128,14 @@ def match_card(m: sqlite3.Row) -> discord.Embed:
         text = (f"{vs}\n\n{E('accept')} **Challenge accepted. The match is ON!**\n"
                 + (f"Match ticket: <#{room}>\n" if room else "")
                 + f"Play your 1v1, then the **winner** submits the result{where}:\n"
-                f"`/result match:{m['id']}` with 1–5 screenshots.")
+                f"`/result match:{m['id']}` with 1–10 screenshots.")
         hours = db.get_int(m["guild_id"], "result_timeout_hours")
         if hours > 0 and m["accepted_at"]:
             due = m["accepted_at"] + hours * 3600
             text += f"\n{E('pending')} Result deadline: {ts(due, 'f')} ({ts(due)})"
         else:
             text += (f"\n{E('pending')} No time limit. Can't play? Either player can press **Cancel match**: "
-                     "an Organizer confirms it.")
+                     "a Judge confirms it.")
         if _has(m, "cancel_req_by"):
             text += f"\n\n{E('decline')} {cancel_request_text(m)}"
         if m["reject_reason"]:
@@ -209,7 +210,7 @@ def cancel_request_text(m: sqlite3.Row) -> str:
     reason = f"\nReason: *{m['cancel_reason']}*" if m["cancel_reason"] else ""
     money = f" Both {m['bet']:,} WC bets are refunded." if m["bet"] else ""
     return (f"<@{m['cancel_req_by']}> asked to **cancel** Match #{m['id']} against <@{other}>.{reason}\n\n"
-            f"{E('pending')} Waiting for an **Organizer**:\n"
+            f"{E('pending')} Waiting for a **Judge**:\n"
             f"• **Confirm cancel**: the match is cancelled, this ticket closes and <@{other}>'s challenge is "
             f"posted again for someone else.{money}\n"
             f"• **Keep match**: it stays on.\n"
@@ -286,34 +287,40 @@ def coin_lines(summary: dict) -> str:
 
 
 def result_card(m: sqlite3.Row, summary: dict, *, full: bool) -> discord.Embed:
+    """Winner and loser side by side: rank, streak, coins and balance. Kept short on purpose."""
     w, l = summary["winner"], summary["loser"]
-    embed = discord.Embed(
-        title=f"{E('trophy')} Match #{m['id']} · Result",
-        color=config.COLOR_OK,
-        description=f"{E('win')} <@{m['winner_id']}> defeated <@{m['loser_id']}>\n\n" + coin_lines(summary),
-    )
+    gid, bet = m["guild_id"], summary.get("bet", 0)
+    headline = f"{E('win')} <@{m['winner_id']}> defeated <@{m['loser_id']}>"
+    if bet:
+        headline += f"\n{E('war_coin')} Bet: **{bet:,} WC** each"
+    elif summary.get("no_coins"):
+        headline += f"\n{E('war_coin')} No coins: ranks more than one apart"
+    embed = discord.Embed(title=f"{E('trophy')} Match #{m['id']} · Result", color=config.COLOR_OK, description=headline)
 
-    gid = m["guild_id"]
-
-    def line(p: dict) -> str:
+    def rank_line(p: dict) -> str:
         if p["new_rank"] > p["old_rank"]:
-            rank = f"{rank_label(gid, p['old_rank'])} {E('rank_up')} **{rank_label(gid, p['new_rank'])}**"
-        elif p["new_rank"] < p["old_rank"]:
-            rank = f"{rank_label(gid, p['old_rank'])} {E('rank_down')} **{rank_label(gid, p['new_rank'])}**"
-        else:
-            rank = rank_label(gid, p["new_rank"])
-        return f"{rank}\nStreak: {streak_text(p['streak'])}"
+            return f"{E('rank_up')} **{rank_label(gid, p['new_rank'])}** (rank up)"
+        if p["new_rank"] < p["old_rank"]:
+            return f"{E('rank_down')} **{rank_label(gid, p['new_rank'])}** (rank down)"
+        return f"{rank_label(gid, p['new_rank'])} · {streak_text(p['streak'])}"
 
-    embed.add_field(name="Winner", value=line(w), inline=True)
-    embed.add_field(name="Loser", value=line(l), inline=True)
-    if full:
-        embed.add_field(
-            name="Verified by",
-            value=f"{E('judge')} Judge <@{m['judge_id']}>\n{E('accept')} Approved by <@{m['approver_id']}>",
-            inline=False,
-        )
+    def coin_line(p: dict, change: int) -> str:
+        if not change:
+            return ""
+        sign = "+" if change > 0 else "−"
+        balance = f" → {p['balance']:,}" if "balance" in p else ""
+        return f"\n{E('war_coin')} **{sign}{abs(change):,} WC**{balance}"
+
+    paid = not summary.get("no_coins")
+    embed.add_field(name=f"{E('trophy')} Winner", inline=True,
+                    value=rank_line(w) + (coin_line(w, winner_gain(summary)) if paid else ""))
+    embed.add_field(name=f"{E('loss')} Loser", inline=True,
+                    value=rank_line(l) + (coin_line(l, -bet) if paid else ""))
+    if full and m["judge_id"]:
+        embed.add_field(name="\u200b", inline=False,
+                        value=f"{E('judge')} Judge <@{m['judge_id']}> · {E('accept')} Approved by <@{m['approver_id']}>")
     embed.timestamp = discord.utils.utcnow()
-    return _footer(embed, guild_id=m["guild_id"])
+    return _footer(embed, guild_id=gid)
 
 
 def rank_change_announcement(guild_id: int, user_id: int, old: int, new: int) -> discord.Embed:

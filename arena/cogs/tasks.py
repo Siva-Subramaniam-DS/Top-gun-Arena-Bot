@@ -1,5 +1,5 @@
 """Background jobs (every minute):
-challenge expiry, reminders for "Cancel match" requests no Organizer answered, result-deadline reminders, closing stale matches, overdue-review alerts
+challenge expiry, reminders for "Cancel match" requests no Judge answered, result-deadline reminders, closing stale matches, overdue-review alerts
 for staff, monthly restock + announcement, daily backups, daily database cleanup."""
 import glob
 import logging
@@ -77,9 +77,9 @@ class Jobs(commands.Cog):
                 await utils.post(guild, "ch_deadline", embed=utils.notice(
                     public, "wait", title=f"{E('pending')} Challenge expired · Match #{m['id']}"))
 
-    # ------------------------------------------------------------ "Cancel match" no Organizer answered
+    # ------------------------------------------------------------ "Cancel match" no Judge answered
     async def cancel_reminders(self):
-        """Ping the Organizers once in Staff Chat if a cancel request waits longer than review_reminder_hours."""
+        """Ping the Judges once in Staff Chat if a cancel request waits longer than review_reminder_hours."""
         rows = db.all_("SELECT * FROM matches WHERE status='accepted' AND cancel_req_by IS NOT NULL "
                        "AND cancel_reminded IS NULL")
         for m in rows:
@@ -92,11 +92,11 @@ class Jobs(commands.Cog):
             guild = self.bot.get_guild(m["guild_id"])
             if guild is None:
                 continue
-            ping, allowed = rooms.org_ping(guild)
+            ping, allowed = rooms.judge_ping(guild)
             link = (f"https://discord.com/channels/{m['guild_id']}/{m['cancel_note_channel_id']}/{m['cancel_note_message_id']}"
                     if m["cancel_note_message_id"] else "")
             await utils.post(guild, "ch_staff", content=ping, allowed_mentions=allowed, embed=utils.notice(
-                f"<@{m['cancel_req_by']}> asked to cancel Match **#{m['id']}** over {hours}h ago and no Organizer "
+                f"<@{m['cancel_req_by']}> asked to cancel Match **#{m['id']}** over {hours}h ago and no Judge "
                 f"has answered.\n**Confirm cancel** or **Keep match** here: {link}",
                 "warn", title=f"{E('pending')} Cancel request waiting"))
 

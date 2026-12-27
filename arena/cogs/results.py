@@ -1,7 +1,7 @@
 """/result and the 2-step review: Judge confirms -> Organizer approves.
 
 Flow:
-  winner runs /result with 1-5 screenshots           (match: accepted -> submitted)
+  winner runs /result with 1-10 screenshots          (match: accepted -> submitted)
   Judge:  Confirm / Other Player Won / Reject        (submitted -> judged, or back to accepted)
   Organizer:  Approve / Reject                       (judged -> approved, or back to accepted)
   Loser can Dispute from DM at any time before approval (-> back to Judge)
@@ -23,6 +23,7 @@ from .challenge import refresh_match_card
 log = logging.getLogger("arena.results")
 
 MAX_TOTAL_UPLOAD = 25 * 1024 * 1024
+MAX_SHOTS = 10  # Discord's limit: 10 files per message
 
 
 # ---------------------------------------------------------------- views
@@ -75,19 +76,19 @@ class Results(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @app_commands.command(name="result", description="Winner: submit your match result with 1-5 screenshots")
+    @app_commands.command(name="result", description=f"Winner: submit your match result with 1-{MAX_SHOTS} screenshots")
     @app_commands.guild_only()
     @app_commands.describe(
         screenshot1="Screenshot proof (required)",
         match="Match number (leave empty inside your match room)",
-        screenshot2="Extra screenshot (optional)",
-        screenshot3="Extra screenshot (optional)",
-        screenshot4="Extra screenshot (optional)",
-        screenshot5="Extra screenshot (optional)",
+        **{f"screenshot{i}": "Extra screenshot (optional)" for i in range(2, MAX_SHOTS + 1)},
     )
     async def result(self, interaction: discord.Interaction, screenshot1: discord.Attachment, match: int | None = None,
                      screenshot2: discord.Attachment | None = None, screenshot3: discord.Attachment | None = None,
-                     screenshot4: discord.Attachment | None = None, screenshot5: discord.Attachment | None = None):
+                     screenshot4: discord.Attachment | None = None, screenshot5: discord.Attachment | None = None,
+                     screenshot6: discord.Attachment | None = None, screenshot7: discord.Attachment | None = None,
+                     screenshot8: discord.Attachment | None = None, screenshot9: discord.Attachment | None = None,
+                     screenshot10: discord.Attachment | None = None):
         guild = interaction.guild
         room_match = rooms.match_for_room(interaction.channel_id)
         if match is None:
@@ -120,7 +121,8 @@ class Results(commands.Cog):
             await utils.say(interaction, "No review channel is set. Ask an admin to run `/setup channels`.", "error")
             return
 
-        shots = [a for a in (screenshot1, screenshot2, screenshot3, screenshot4, screenshot5) if a is not None]
+        shots = [a for a in (screenshot1, screenshot2, screenshot3, screenshot4, screenshot5, screenshot6,
+                             screenshot7, screenshot8, screenshot9, screenshot10) if a is not None]
         if any(not (a.content_type or "").startswith("image/") for a in shots):
             await utils.say(interaction, "All screenshots must be images (PNG/JPG).", "error")
             return

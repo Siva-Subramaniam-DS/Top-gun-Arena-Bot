@@ -42,13 +42,15 @@ def next_rank_state(rank: int, streak: int, won: bool, need: int, top: int) -> t
     return rank, streak
 
 
-COIN_RANK_GAP = 1  # coins only between players at most this many ranks apart
+# Coins only between players at most this many ranks apart. None = no limit: any two players
+# can bet against each other, whatever their ranks (Topgun's rule).
+COIN_RANK_GAP: int | None = None
 
 
 def coins_allowed(rank_a: int, rank_b: int) -> bool:
-    """Same rank or one rank apart: a coin match. Further apart: ranks still move, but no coins
-    (so higher ranks can't farm coins from Newbies)."""
-    return abs(rank_a - rank_b) <= COIN_RANK_GAP
+    """Can these two ranks play for coins? With a gap set, players further apart still play for
+    rank but without coins (so higher ranks can't farm coins from Newbies)."""
+    return COIN_RANK_GAP is None or abs(rank_a - rank_b) <= COIN_RANK_GAP
 
 
 def progress_text(rank: int, streak: int, need: int, top: int) -> str:

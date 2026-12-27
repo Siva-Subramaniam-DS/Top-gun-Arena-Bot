@@ -4,13 +4,15 @@ The bot started as Topgun Arena, with that server's role ids written in the code
 into the database like any other server's /setup, together with the Topgun name, logo and /help
 animations. It only runs in the server that really has these roles (role ids are unique across
 Discord) and never overwrites anything already set.
+
+The bot is private to Topgun: allowed() says which servers it may stay in (guilds.py leaves the rest).
 """
 import logging
 import os
 
 import discord
 
-from . import brand, db
+from . import brand, config, db, ladder
 
 log = logging.getLogger("arena.topgun")
 
@@ -18,6 +20,15 @@ ARENA_NAME = "Topgun Arena"
 LOGO_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Topgun logo.png")
 HELP_GIFS = "topgun"   # arena/assets/help/topgun/
 DONE_KEY = "topgun_migrated"
+RULES_KEY = "topgun_rules_v2"
+# Topgun's match rules, written once (staff can still change them later with /admin config)
+RULES = {
+    "wc_per_win": 0,           # no extra coins per win: the winner only takes the bets
+    "max_bet": 0,              # no bet limit
+    "player_daily_limit": 2,   # 2 matches per player per day
+}
+RANK_ROLE_KEYS = ("role_rank_immortal", "role_rank_ascendant", "role_rank_veteran", "role_rank_amateur",
+                  "role_rank_newbie")
 
 PRESET_ROLE_IDS = {
     "role_judge": 1484921581292621905,       # Judge
@@ -35,7 +46,12 @@ PRESET_ROLE_IDS = {
 
 
 def is_topgun(guild: discord.Guild) -> bool:
-    return guild.get_role(PRESET_ROLE_IDS["role_judge"]) is not None
+    return guild.id == config.TOPGUN_GUILD_ID or guild.get_role(PRESET_ROLE_IDS["role_judge"]) is not None
+
+
+def allowed(guild: discord.Guild) -> bool:
+    """May the bot stay in this server? Topgun, plus any ALLOWED_GUILD_IDS from .env."""
+    return guild.id in config.ALLOWED_GUILD_IDS or is_topgun(guild)
 
 
 def seed(guild_id: int) -> int:
@@ -59,8 +75,22 @@ def seed(guild_id: int) -> int:
     return written
 
 
+def apply_rules(guild_id: int) -> None:
+    """Topgun's match rules and its five rank roles (these overwrite what was set before, once)."""
+    for key, value in RULES.items():
+        db.set_setting(guild_id, key, value)
+    if not ladder.is_custom(guild_id):
+        for key in RANK_ROLE_KEYS:
+            db.set_setting(guild_id, key, PRESET_ROLE_IDS[key])
+    db.set_setting(guild_id, RULES_KEY, 1)
+
+
 def migrate(guild: discord.Guild) -> None:
-    if db.get_setting(guild.id, DONE_KEY) or not is_topgun(guild):
+    if not is_topgun(guild):
         return
-    written = seed(guild.id)
-    log.info("Topgun settings moved into the database for %s (%d written)", guild.id, written)
+    if not db.get_setting(guild.id, DONE_KEY):
+        written = seed(guild.id)
+        log.info("Topgun settings moved into the database for %s (%d written)", guild.id, written)
+    if not db.get_setting(guild.id, RULES_KEY):
+        apply_rules(guild.id)
+        log.info("Topgun match rules applied for %s: %s", guild.id, RULES)

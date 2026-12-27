@@ -1,6 +1,6 @@
 """Shared helpers: permission checks, channel lookup, safe DMs, time."""
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import discord
@@ -41,6 +41,14 @@ def current_month(guild_id: int | None = None) -> str:
 
 def today(guild_id: int | None = None) -> str:
     return datetime.now(tz(guild_id)).strftime("%Y-%m-%d")
+
+
+def day_bounds(guild_id: int | None = None) -> tuple[int, int]:
+    """(start of today, start of tomorrow) as unix times, in the server's timezone."""
+    zone = tz(guild_id)
+    start = datetime.now(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    tomorrow = start + timedelta(days=1)  # wall-clock midnight, so right across a DST change too
+    return int(start.timestamp()), int(tomorrow.timestamp())
 
 
 def ts(unix: int, style: str = "R") -> str:

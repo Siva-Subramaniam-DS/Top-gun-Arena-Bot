@@ -12,6 +12,17 @@ DB_PATH = os.getenv("DB_PATH", "data/arena.db")
 # Default timezone (backups, and servers that haven't picked one with /setup role-setup timezone:)
 TIMEZONE = os.getenv("TIMEZONE", "Asia/Kolkata")
 OWNER_IDS = {int(x) for x in os.getenv("OWNER_IDS", "").replace(" ", "").split(",") if x}
+
+# ---------------------------------------------------------------- private bot: Topgun only
+# The bot only runs in Topgun. Added to any other server, it DMs ALERT_USER_IDS and leaves.
+TOPGUN_GUILD_ID = 1133789047161094146
+# Extra servers allowed besides Topgun (e.g. a test server), comma separated in .env
+ALLOWED_GUILD_IDS = {TOPGUN_GUILD_ID} | {
+    int(x) for x in os.getenv("ALLOWED_GUILD_IDS", "").replace(" ", "").split(",") if x}
+ALERT_USER_IDS = (
+    1080206247996956682,   # Topgun owner
+    1251442077561131059,   # bot developer
+)
 # Screenshot reads (Gemini) per server per day; past this, players type their details instead. 0 = no limit.
 READER_DAILY_LIMIT = int(os.getenv("READER_DAILY_LIMIT", "50") or 0)
 # When the bot is removed from a server, that server's data is deleted after this many days
@@ -68,7 +79,8 @@ DEFAULT_SETTINGS = {
     "wc_per_win": 0,                 # extra War Coins the bot pays per approved win (0 = the winner only takes the bets)
     "challenge_expiry_minutes": 0,   # 0 = challenges never expire (cancel them with the Cancel button)
     "result_timeout_hours": 0,       # 0 = accepted matches never expire (players use the Cancel match button)
-    "pair_daily_limit": 2,
+    "pair_daily_limit": 2,           # max matches vs the same player per 24h (0 = no limit)
+    "player_daily_limit": 2,         # max matches each player can play per day, server time (0 = no limit)
     "streak_to_move": 3,
     "price_vip": 1600,
     "price_bundle": 4000,
