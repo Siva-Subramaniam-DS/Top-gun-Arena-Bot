@@ -286,7 +286,7 @@ Members with **Manage Server** and the IDs in `OWNER_IDS` always count as Server
             Judge (stage 1) ──► Organizer (stage 2) ──► approved
                ▲     │                                   │ coins + bet paid, ranks, posts, DMs
      dispute ──┘     └─ reject: winner can resubmit       ▼
-                                     Organizer: /close ──► HTML transcript, ticket deleted
+                       5 min later (or Organizer: /close) ──► HTML transcript, ticket deleted
 ```
 
 | Step | Who | What happens |
@@ -300,8 +300,8 @@ Members with **Manage Server** and the IDs in `OWNER_IDS` always count as Server
 | Submit | Winner | `/result` in the ticket with 1–10 screenshots. The loser gets a **Dispute** button |
 | Stage 1 | Judge | Confirm Winner · Other Player Won · Reject |
 | Stage 2 | Organizer (not the Judge) | Final Approve · Reject |
-| Approved | Bot | Pays coins and the bet, updates ranks and roles, posts in Arena, ticket and Results, DMs both, refreshes leaderboards. The ticket says an Organizer can `/close` it (no ping) |
-| Close | Organizer | `/close` → HTML transcript in Transcripts → ticket deleted after 10 seconds |
+| Approved | Bot | Pays coins and the bet, updates ranks and roles, posts in Arena, ticket and Results, DMs both, refreshes leaderboards. The ticket says when it closes by itself (no ping) |
+| Close | Bot / Organizer | `auto_close_minutes` (5) after approval the bot saves the HTML transcript in Transcripts and deletes the ticket. An Organizer can `/close` sooner (ticket deleted 10 seconds later) |
 
 ---
 
@@ -411,8 +411,11 @@ use `/admin setrank`.
 
 ### Organizers: closing tickets
 
-When a match is approved, voided or timed out, the ticket says so (without pinging anyone). Run **`/close`** in the ticket
-(or `/close match:12` anywhere). The bot posts the HTML transcript in Transcripts and deletes the ticket 10 seconds later.
+**Approved matches close by themselves** `auto_close_minutes` (default 5) after the final approval: the bot posts the
+HTML transcript in Transcripts and deletes the ticket. Set it to 0 to always close by hand.
+When a match is voided or timed out, the ticket says so (without pinging anyone). Run **`/close`** in the ticket
+(or `/close match:12` anywhere) to close it, or to close an approved one sooner. The bot posts the HTML transcript in
+Transcripts and deletes the ticket 10 seconds later.
 To stop a match that's still running, use `/admin void` first.
 
 ### Organizers: store orders (Store Orders)
@@ -491,6 +494,7 @@ Change with `/admin config setting value`. Each server has its own.
 | `result_timeout_hours` | 0 | Accepted matches with no result are closed after this (0 = never) |
 | `deadline_reminder_hours` | 12 | Remind players this long before the result deadline |
 | `review_reminder_hours` | 6 | Ping Judge/Organizer if a result waits this long |
+| `auto_close_minutes` | 5 | Approved match tickets close by themselves (transcript saved) this long after approval (0 = Organizer uses `/close`) |
 | `pair_daily_limit` | 2 | Max matches vs the same player per 24h (0 = no limit) |
 | `player_daily_limit` | 2 | Max matches each player plays per day, server time (0 = no limit) |
 | `streak_to_move` | 3 | Wins / losses in a row to move rank |
@@ -527,6 +531,7 @@ Game options (tiers, classes, categories, maps) are lists at the top of `arena/c
 
 * **Ticket:** created when the challenge is **accepted**, as `#match-<number>-<player>-vs-<player>` in the ticket category (`/setup channels ticket_category:`). Visible only to the two players, Judges, Organizers and the Server Owner. The first message is the **rules embed** (with the **Cancel match** button), and it **pings both players and the Judge role** (not the Organizers).
 * **Inside the ticket:** players chat and the winner uses `/result`. The bot posts the rejection, approval or void notices there.
+* **Auto close:** `auto_close_minutes` (5) after a result is approved, the bot saves the transcript and deletes the ticket by itself.
 * **`/close` (Organizer):** only for finished matches (approved, voided, expired). The bot reads the whole ticket and builds the transcript.
 * **Transcript:** one `.html` file posted in Transcripts with a summary card. **Download it and open it in Chrome.** It contains:
   * players, ranks and the winner

@@ -1,5 +1,5 @@
 """Background jobs (every minute):
-challenge expiry, reminders for "Cancel match" requests no Judge answered, result-deadline reminders, closing stale matches, overdue-review alerts
+challenge expiry, reminders for "Cancel match" requests no Judge answered, result-deadline reminders, closing stale matches, auto-closing approved tickets, overdue-review alerts
 for staff, monthly restock + announcement, daily backups, daily database cleanup."""
 import glob
 import logging
@@ -24,6 +24,7 @@ class Jobs(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._cleaned_on: str | None = None
+        self._close_failed: set[int] = set()
         self.tick.start()
 
     def cog_unload(self):
@@ -32,7 +33,7 @@ class Jobs(commands.Cog):
     @tasks.loop(minutes=1)
     async def tick(self):
         for job in (self.expire_challenges, self.cancel_reminders, self.deadline_reminders, self.close_stale_matches,
-                    self.overdue_reviews, self.restock_all):
+                    self.auto_close_tickets, self.overdue_reviews, self.restock_all):
             try:
                 await job()
             except Exception:
@@ -159,6 +160,23 @@ class Jobs(commands.Cog):
                     "warn", title=f"{E('decline')} Match closed · Match #{m['id']}"))
                 if refunded:
                     await leaderboard.refresh(guild)
+
+    # ------------------------------------------------------------ approved matches: close the ticket
+    async def auto_close_tickets(self):
+        """auto_close_minutes after approval: save the transcript and delete the ticket (like /close by the bot)."""
+        rows = db.all_("SELECT * FROM matches WHERE status='approved' AND closed_at IS NULL AND room_channel_id IS NOT NULL")
+        for m in rows:
+            brand.use(m["guild_id"])
+            at = rooms.auto_close_at(m)
+            if at is None or db.now() < at:
+                continue
+            guild = self.bot.get_guild(m["guild_id"])
+            if guild is None or guild.me is None:
+                continue
+            err = await rooms.close_room(self.bot, guild, m, guild.me)
+            if err and m["id"] not in self._close_failed:
+                self._close_failed.add(m["id"])  # keep retrying every minute, but report it once
+                await utils.log_event(guild, f"⚠️ Couldn't auto-close the ticket for Match #{m['id']}: {err}", "warn")
 
     # ------------------------------------------------------------ results waiting too long for staff
     async def overdue_reviews(self):

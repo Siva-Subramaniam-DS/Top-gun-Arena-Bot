@@ -77,6 +77,7 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
     gid = guild.id
     c = lambda name: _cmd(client, name)  # noqa: E731
     s = lambda key: db.get_int(gid, key)  # noqa: E731
+    close_min = s("auto_close_minutes")
     arena = _chan(guild, "ch_arena", "the Arena channel")
     label, emoji, _ = TOPICS[topic]
     embed = discord.Embed(title=f"{E(emoji)} {brand.name()} Help · {label}", color=config.COLOR_MAIN)
@@ -224,8 +225,9 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"{E('dispute')} The loser gets a DM with a **Dispute** button. It sends the result back to the Judges.\n"
             f"{E('decline')} If staff reject a result, the match stays open and the winner can submit again.\n\n"
             "**Closing the ticket**\n"
-            f"After the result, an **Organizer** uses {c('close')}. The bot saves an **HTML transcript** "
-            f"(rules, screenshots, timeline, chat) in Transcripts and deletes the ticket."
+            + (f"The ticket closes by itself **{close_min} min** after the result is approved. " if close_min else
+               f"After the result, an **Organizer** uses {c('close')}. ")
+            + "The bot saves an **HTML transcript** (rules, screenshots, timeline, chat) in Transcripts and deletes the ticket."
         )
 
     elif topic == "coins":
@@ -296,7 +298,8 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
             f"the Judges again. Use {c('admin void')} for abandoned or disputed matches. "
             f"Who takes an open challenge is the poster's call, not staff's.\n\n"
             f"**Closing match tickets** (Organizer)\n"
-            f"Use {c('close')} in a finished room, or {c('close')} `match:<number>` anywhere. The match must be "
+            + (f"Approved matches close by themselves **{close_min} min** after approval. " if close_min else "")
+            + f"Use {c('close')} in a finished room, or {c('close')} `match:<number>` anywhere. The match must be "
             f"approved, voided, cancelled or expired. To stop a running match, use {c('admin void')} first.\n"
             f"The transcript is a **.html file**: download it and open it in Chrome.\n\n"
             f"**Store orders** (Organizer) in {_chan(guild, 'ch_orders', 'Store Orders')}\n"

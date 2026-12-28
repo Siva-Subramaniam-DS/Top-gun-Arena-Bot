@@ -92,6 +92,7 @@ DEFAULT_SETTINGS = {
     "likes_ascendant": 3000,
     "deadline_reminder_hours": 12,   # remind players this long before the result deadline
     "review_reminder_hours": 6,      # alert staff chat if a result waits this long for review
+    "auto_close_minutes": 5,         # approved match tickets close themselves (transcript saved) this long after approval (0 = Organizer uses /close)
     "min_bet": 50,                   # every coin match needs a bet of at least this (0 = bets are optional)
     "max_bet": 0,                    # most War Coins a player can bet on one challenge (0 = no limit)
     "daily_coins": 100,              # /daily: free War Coins once every 24h for a player below min_bet; also the starting coins (0 = off)

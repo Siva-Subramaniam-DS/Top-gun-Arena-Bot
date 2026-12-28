@@ -2,7 +2,8 @@
 
   challenge accepted  ->  bot opens #match-12-alpha-vs-bravo (only the 2 players + staff can see it)
   players chat, the winner uses /result in the room
-  result approved / match voided  ->  the room asks an Organizer to close it
+  result approved  ->  the room closes itself after auto_close_minutes (transcript first; tasks.py)
+  match voided / timed out  ->  the room asks an Organizer to close it
   "Cancel match" confirmed by a Judge/Organizer  ->  the room is closed right away (transcript first)
   Organizer: /close  ->  HTML transcript (rules, screenshots, timeline, whole chat) posted in
                          Transcripts, then the room is deleted
@@ -64,14 +65,25 @@ def judge_ping(guild: discord.Guild) -> tuple[str | None, discord.AllowedMention
 
 
 async def ask_to_close(client: discord.Client, m, text: str) -> None:
-    """Match finished: tell the room an Organizer can /close it (no ping: the Organizer who approved
-    the result already knows)."""
+    """Match finished: tell the room how it gets closed (no ping: the Organizer who approved
+    the result already knows). Approved matches close themselves after auto_close_minutes (see tasks.py)."""
     guild = client.get_guild(m["guild_id"])
     if room_of(guild, m) is None:
         return
+    at = auto_close_at(m)
+    how = (f"This ticket closes by itself <t:{at}:R> and the transcript is saved. "
+           "An **Organizer** can use `/close` to close it sooner." if at else
+           "An **Organizer** can now use `/close` here to save the transcript and delete this ticket.")
     await post(client, m, allowed_mentions=discord.AllowedMentions.none(), embed=utils.notice(
-        f"{text}\n\nAn **Organizer** can now use `/close` here to save the transcript and delete this ticket.",
-        "info", title=f"{E('stats')} Match #{m['id']} finished"))
+        f"{text}\n\n{how}", "info", title=f"{E('stats')} Match #{m['id']} finished"))
+
+
+def auto_close_at(m) -> int | None:
+    """When an approved match's ticket closes itself (None = it doesn't: not approved, or auto close is off)."""
+    minutes = db.get_int(m["guild_id"], "auto_close_minutes")
+    if m["status"] != "approved" or minutes <= 0 or not m["approved_at"]:
+        return None
+    return m["approved_at"] + minutes * 60
 
 
 async def close_cancel_note(client: discord.Client, m, text: str) -> None:
