@@ -128,7 +128,8 @@ Copy `.env.example` to `.env` and fill it in. **Never share `.env` or upload it 
 | `TIMEZONE` | `Asia/Kolkata` | Daily backups, and the default for servers that haven't picked one (`/setup role-setup timezone:`) |
 | `DB_PATH` | `data/arena.db` | Where the database file lives |
 | `GEMINI_API_KEY` | `AIza…` | Optional. Turns on screenshot reading for `/register` |
-| `GEMINI_MODEL` | `gemini-2.5-flash,gemini-flash-lite-latest` | Optional. Models to try, in order |
+| `GEMINI_MODEL` | `gemini-2.5-flash,gemini-2.5-flash-lite,gemini-flash-latest` | Optional. Models to try, in order |
+| `GEMINI_API_VERSION` | `v1beta` | Optional. Gemini API version (keep `v1beta`: the `-latest` models only exist there) |
 | `READER_DAILY_LIMIT` | `50` | Optional. Screenshot reads per server per day (0 = no limit). After that, players type their details |
 
 ### Run on your PC
@@ -516,7 +517,7 @@ Game options (tiers, classes, categories, maps) are lists at the top of `arena/c
 
 1. Get a free key at https://aistudio.google.com/apikey
 2. Put it in `.env` as `GEMINI_API_KEY=...`, both on your PC and on bot-hosting. Then restart.
-3. Optional: `GEMINI_MODEL` lists the models to try in order. If one is busy, the next is used.
+3. Optional: `GEMINI_MODEL` lists the models to try in order. If one is busy, the next is used; if all are busy, the first is tried once more after 3 seconds.
 
 * Registration never breaks. With no key, Google down, or an unreadable screenshot, the player types the details instead.
 * Each player gets 3 automatic reads per hour, and each server `READER_DAILY_LIMIT` (50) per day, so one busy

@@ -17,8 +17,11 @@ log = logging.getLogger("arena.reader")
 API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 # Tried in order; the next one is used if a model is busy, rate-limited or unavailable.
 MODELS = [m.strip() for m in os.getenv(
-    "GEMINI_MODEL", "gemini-2.5-flash,gemini-flash-lite-latest,gemini-flash-latest").split(",") if m.strip()]
+    "GEMINI_MODEL", "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-flash-latest,gemini-flash-lite-latest").split(",")
+    if m.strip()]
+API_VERSION = os.getenv("GEMINI_API_VERSION", "v1beta").strip() or "v1beta"
 TIMEOUT_SECONDS = 20
+RETRY_PAUSE_SECONDS = 3
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 SUPPORTED_TYPES = {"image/png", "image/jpeg", "image/webp", "image/heic", "image/heif"}
 PLAYER_ID_RE = re.compile(r"^[0-9A-F]{16}$")
@@ -98,7 +101,10 @@ def _get_client():
     global _client
     if _client is None:
         from google import genai  # imported lazily so the bot still starts without the package
-        _client = genai.Client(api_key=API_KEY)
+        from google.genai import types
+        # v1beta on every library version: newer google-genai releases default to v1, where the
+        # "-latest" model names and JSON-schema replies aren't available (404 NOT_FOUND)
+        _client = genai.Client(api_key=API_KEY, http_options=types.HttpOptions(api_version=API_VERSION))
     return _client
 
 
@@ -153,7 +159,15 @@ async def read_profile(image: bytes, mime_type: str) -> ProfileRead | None:
     contents = [types.Part.from_bytes(data=image, mime_type=mime_type), PROMPT]
     cfg = types.GenerateContentConfig(temperature=0, response_mime_type="application/json",
                                       response_json_schema=SCHEMA)
-    for model in MODELS:
+    # every model in order, then the first one once more after a short pause if they were all just busy
+    attempts = [(m, 0) for m in MODELS] + ([(MODELS[0], RETRY_PAUSE_SECONDS)] if MODELS else [])
+    busy = False
+    for model, pause in attempts:
+        if pause:
+            if not busy:
+                break     # nothing was busy (models missing, bad replies): waiting won't help
+            log.info("All Gemini models busy, retrying %s in %ss", model, pause)
+            await asyncio.sleep(pause)
         try:
             response = await asyncio.wait_for(
                 client.aio.models.generate_content(model=model, contents=contents, config=cfg),
@@ -161,11 +175,13 @@ async def read_profile(image: bytes, mime_type: str) -> ProfileRead | None:
             data = json.loads(response.text or "{}")
         except asyncio.TimeoutError:
             log.warning("Gemini %s timed out, trying next model", model)
+            busy = True
             continue
         except errors.APIError as exc:
             code = getattr(exc, "code", None)
             log.warning("Gemini %s failed (%s): %s", model, code, str(exc)[:200])
             if code in (404, 429, 500, 503, 504):
+                busy = busy or code != 404
                 continue      # busy / rate-limited / model gone: try the next model
             return None       # bad key, bad request, blocked: no point retrying
         except Exception as exc:  # network error, bad JSON...
