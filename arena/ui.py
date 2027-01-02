@@ -154,7 +154,7 @@ def match_card(m: sqlite3.Row) -> discord.Embed:
     else:
         label = {"declined": "Declined", "expired": "Expired", "cancelled": "Cancelled", "void": "Voided"}.get(status, status)
         embed = discord.Embed(title=f"{E('challenge')} Match #{m['id']} · {label}", color=0x4F545C, description=vs)
-        if m["reject_reason"] and status in ("void", "cancelled", "declined"):
+        if m["reject_reason"] and status in ("void", "cancelled", "declined", "expired"):
             embed.description += f"\n\nReason: *{m['reject_reason']}*"
     rows = rules_text(m)
     if rows != "Standard 1v1":

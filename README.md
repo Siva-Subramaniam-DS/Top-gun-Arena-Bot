@@ -350,7 +350,7 @@ One game account (Player ID) can only be registered once.
 * **2 matches per player per day** (`player_daily_limit`), counted from when each match starts, resetting at midnight in the server's timezone. Both players are checked on `/challenge`, on Request, on Accept and on Approve. Cancelled and voided matches don't count.
 * **Open challenge:** leave `opponent` empty. The card is posted in Arena with **Request to fight** and pings the Player role (every rank can take it). Anyone can request (same checks: registered, verified, not banned, not playing, enough coins for the bet, pair limit). The poster gets each request in DMs and presses **Approve** (the match starts, other requests are closed) or **Reject** (the challenge stays open; that player can't request it again). Requesters can withdraw.
 * **Direct challenge:** the opponent presses **Accept** or **Decline**. Decline deletes the challenge.
-* **Challenges don't expire** by default. The challenger can cancel any time before it's accepted. An admin can set a time limit with `/admin config challenge_expiry_minutes`.
+* **Challenges wait 1 hour** to be accepted (`challenge_expiry_minutes`, set to 60 on Topgun). If nobody accepts in time, the bot closes it: the card shows **Expired**, the opponent's DM and any requests are closed, the challenger gets a DM (or a reply under the card if their DMs are closed) and the Deadlines channel gets a note. No coins move. The challenger can still cancel any time before it's accepted. `0` = challenges never expire.
 * **One match at a time:** you can't send or accept a challenge while you're playing one. Results waiting for staff don't count.
 * **One waiting challenge at a time.** When you join a match, your waiting challenge is withdrawn automatically.
 * A maximum of 2 matches against the same player per 24h (`pair_daily_limit`), on top of the 2 a day per player.
@@ -491,7 +491,7 @@ Change with `/admin config setting value`. Each server has its own.
 | `wc_per_win` | 0 | Extra War Coins the bot pays per approved coin-match win (0 = the winner only takes the bets) |
 | `min_bet` | 50 | Smallest bet in a coin match; `/daily` works below this (0 = bets optional, `/daily` only at 0 WC) |
 | `daily_coins` | 100 | What `/daily` gives (once every 24h) and the starting coins of a new player (0 = off) |
-| `challenge_expiry_minutes` | 0 | How long a challenge waits for Accept (0 = never expires) |
+| `challenge_expiry_minutes` | 0 (Topgun: 60) | How long a challenge waits for Accept, then it closes by itself (0 = never expires) |
 | `result_timeout_hours` | 0 | Accepted matches with no result are closed after this (0 = never) |
 | `deadline_reminder_hours` | 12 | Remind players this long before the result deadline |
 | `review_reminder_hours` | 6 | Ping Judge/Organizer if a result waits this long |

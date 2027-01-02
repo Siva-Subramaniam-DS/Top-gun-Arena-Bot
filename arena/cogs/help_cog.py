@@ -138,7 +138,8 @@ def page(topic: str, guild: discord.Guild, client: discord.Client) -> discord.Em
         )
 
     elif topic == "challenge":
-        expiry = (f"A challenge waits **{s('challenge_expiry_minutes')} min** for an answer."
+        expiry = (f"A challenge waits **{utils.minutes_text(s('challenge_expiry_minutes'))}** to be accepted. "
+                  "If nobody accepts it by then, it closes by itself and you get a message."
                   if s("challenge_expiry_minutes") else "Challenges **don't expire**.")
         embed.description = (
             f"**{c('challenge')}** in {arena}, two ways:\n"

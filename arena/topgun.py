@@ -27,6 +27,8 @@ RULES = {
     "max_bet": 0,              # no bet limit
     "player_daily_limit": 2,   # 2 matches per player per day
 }
+EXPIRY_KEY = "topgun_expiry_v1"
+EXPIRY_MINUTES = 60        # a challenge nobody accepts within 1 hour closes by itself
 RANK_ROLE_KEYS = ("role_rank_immortal", "role_rank_ascendant", "role_rank_veteran", "role_rank_amateur",
                   "role_rank_newbie")
 
@@ -85,6 +87,16 @@ def apply_rules(guild_id: int) -> None:
     db.set_setting(guild_id, RULES_KEY, 1)
 
 
+def apply_expiry(guild_id: int) -> int:
+    """Turn on the 1-hour accept limit (once). Challenges already waiting get one hour from now.
+    Returns how many waiting challenges got a deadline."""
+    db.set_setting(guild_id, "challenge_expiry_minutes", EXPIRY_MINUTES)
+    cur = db.run("UPDATE matches SET expires_at=? WHERE guild_id=? AND status='pending' AND expires_at IS NULL",
+                 (db.now() + EXPIRY_MINUTES * 60, guild_id))
+    db.set_setting(guild_id, EXPIRY_KEY, 1)
+    return cur.rowcount
+
+
 def migrate(guild: discord.Guild) -> None:
     if not is_topgun(guild):
         return
@@ -94,3 +106,7 @@ def migrate(guild: discord.Guild) -> None:
     if not db.get_setting(guild.id, RULES_KEY):
         apply_rules(guild.id)
         log.info("Topgun match rules applied for %s: %s", guild.id, RULES)
+    if not db.get_setting(guild.id, EXPIRY_KEY):
+        waiting = apply_expiry(guild.id)
+        log.info("Challenges now close after %s min if nobody accepts (%d waiting ones got a deadline)",
+                 EXPIRY_MINUTES, waiting)

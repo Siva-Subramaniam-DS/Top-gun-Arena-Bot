@@ -53,30 +53,54 @@ class Jobs(commands.Cog):
 
     # ------------------------------------------------------------ challenges nobody answered
     async def expire_challenges(self):
-        """Only when an admin sets challenge_expiry_minutes (0 = challenges never expire)."""
+        """challenge_expiry_minutes after it was sent, a challenge nobody accepted is closed (0 = never).
+        The card, the opponent's DM and any requests are closed, and the challenger is told (in DMs, or
+        under the card if their DMs are closed). No coins move: bets are only taken when a match starts."""
         rows = db.all_("SELECT id FROM matches WHERE status='pending' AND expires_at IS NOT NULL AND expires_at < ?",
                        (db.now(),))
         for r in rows:
-            cur = db.run("UPDATE matches SET status='expired' WHERE id=? AND status='pending'", (r["id"],))
+            m = db.get_match(r["id"])
+            waited = utils.minutes_text(max(1, round((m["expires_at"] - m["created_at"]) / 60)))
+            why = f"Nobody accepted it within {waited}" if not m["opponent_id"] else f"Not accepted within {waited}"
+            cur = db.run("UPDATE matches SET status='expired', reject_reason=? WHERE id=? AND status='pending'",
+                         (why, r["id"]))
             if cur.rowcount == 0:
                 continue
-            db.add_event(r["id"], None, "expired")
+            db.add_event(r["id"], None, "expired", why)
             m = db.get_match(r["id"])
             brand.use(m["guild_id"])
             await refresh_match_card(self.bot, m["id"], view=None)
-            await close_dm(self.bot, m, f"{E('pending')} This challenge expired.")
-            await close_requests(self.bot, m["id"], "the challenge expired.")
+            await close_dm(self.bot, m, f"{E('pending')} This challenge from <@{m['challenger_id']}> closed: "
+                                        f"it wasn't accepted within {waited}.")
+            await close_requests(self.bot, m["id"], f"nobody was picked within {waited}, so the challenge closed.")
             if m["opponent_id"]:
-                to_challenger = f"Your challenge to <@{m['opponent_id']}> (Match #{m['id']}) expired."
-                public = f"<@{m['opponent_id']}> didn't answer <@{m['challenger_id']}>'s challenge in time."
+                to_challenger = (f"<@{m['opponent_id']}> didn't accept your challenge (Match **#{m['id']}**) "
+                                 f"within **{waited}**, so it was closed.")
+                public = f"<@{m['opponent_id']}> didn't accept <@{m['challenger_id']}>'s challenge within {waited}."
             else:
-                to_challenger = f"Nobody accepted your open challenge (Match #{m['id']}) in time."
-                public = f"Nobody accepted <@{m['challenger_id']}>'s open challenge in time."
-            await utils.safe_dm(self.bot, m["challenger_id"], embed=utils.notice(f"{E('pending')} {to_challenger}", "wait"))
+                to_challenger = (f"Nobody accepted your open challenge (Match **#{m['id']}**) within **{waited}**, "
+                                 "so it was closed.")
+                public = f"Nobody accepted <@{m['challenger_id']}>'s open challenge within {waited}."
+            to_challenger += "\nNo coins were taken. Post a new `/challenge` any time."
+            title = f"{E('pending')} Challenge closed · Match #{m['id']}"
+            sent = await utils.safe_dm(self.bot, m["challenger_id"], embed=utils.notice(to_challenger, "wait", title=title))
             guild = self.bot.get_guild(m["guild_id"])
-            if guild is not None:
-                await utils.post(guild, "ch_deadline", embed=utils.notice(
-                    public, "wait", title=f"{E('pending')} Challenge expired · Match #{m['id']}"))
+            if guild is None:
+                continue
+            if sent is None:  # DMs closed: tell them under their card instead
+                await self._reply_to_card(m, content=f"<@{m['challenger_id']}>",
+                                          embed=utils.notice(to_challenger, "wait", title=title))
+            await utils.post(guild, "ch_deadline", embed=utils.notice(public, "wait", title=title))
+
+    async def _reply_to_card(self, m, **kwargs) -> None:
+        card = await utils.fetch_message(self.bot, m["origin_channel_id"], m["origin_message_id"])
+        if card is None:
+            return
+        try:
+            await card.reply(mention_author=False, allowed_mentions=discord.AllowedMentions(
+                users=[discord.Object(m["challenger_id"])]), **kwargs)
+        except discord.HTTPException as exc:
+            log.info("Couldn't reply under the card for Match #%s: %s", m["id"], exc)
 
     # ------------------------------------------------------------ "Cancel match" no Judge answered
     async def cancel_reminders(self):

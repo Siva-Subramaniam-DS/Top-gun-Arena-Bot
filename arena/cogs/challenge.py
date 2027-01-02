@@ -6,10 +6,11 @@ Open challenge:    /challenge ... (no opponent)       ->  anyone presses "Reques
 Coins:             any two players can bet, whatever their ranks (players.COIN_RANK_GAP = None). With a
                    gap set, players further apart still play for ranks, but with no coins and no bet.
 Daily limit:       each player plays at most player_daily_limit matches a day (server time).
-Waiting challenges never expire. Live matches have no deadline either: a player who can't play presses
+Waiting challenges close by themselves after challenge_expiry_minutes (Topgun: 1 hour, tasks.py). Live matches have no deadline either: a player who can't play presses
 "Cancel match" in the ticket; the Judges are pinged and a Judge (or Organizer) confirms it (bets refunded, ticket closed), and the
 challenge is posted again as an open challenge for the other player.
 """
+import logging
 import random
 
 import discord
@@ -23,6 +24,7 @@ from ..services import bets, economy, leaderboard
 from ..services.players import coin_ranks, coins_allowed
 from . import rooms
 
+log = logging.getLogger("arena.challenge")
 OPEN_STATUSES = ("pending", "accepted", "submitted", "judged")
 _DEFAULT = object()
 
@@ -198,8 +200,46 @@ async def refresh_match_card(client: discord.Client, match_id: int, *, view=_DEF
     m = db.get_match(match_id)
     if m is None:
         return
-    await utils.edit_message(client, m["origin_channel_id"], m["origin_message_id"],
-                             embed=ui.match_card(m), view=card_view(m) if view is _DEFAULT else view)
+    card = await utils.fetch_message(client, m["origin_channel_id"], m["origin_message_id"])
+    if card is None:
+        if m["origin_message_id"]:
+            log.warning("Couldn't update the card for Match #%s (deleted, or no Read Message History in <#%s>)",
+                        match_id, m["origin_channel_id"])
+        return
+    try:
+        await card.edit(embed=ui.match_card(m), view=card_view(m) if view is _DEFAULT else view)
+    except discord.HTTPException as exc:
+        log.warning("Couldn't update the card for Match #%s: %s", match_id, exc)
+
+
+def why_closed(m) -> str:
+    """Why nobody can answer this challenge anymore, in words (with the reason the bot saved)."""
+    status, reason = m["status"], m["reject_reason"]
+    if status == "declined":
+        return f"<@{m['opponent_id']}> declined it"
+    if status == "cancelled":
+        return f"it was cancelled ({reason})" if reason else "it was cancelled"
+    if status == "void":
+        return f"staff voided it ({reason})" if reason else "staff voided it"
+    if status == "expired":
+        return f"it expired ({reason})" if reason else "it expired"
+    if status == "approved":
+        return "the match is already finished"
+    return "it was already accepted and the match is on"
+
+
+async def not_open(interaction: discord.Interaction, m) -> None:
+    """A button on an out-of-date card: bring the card up to date, then say why it's closed."""
+    why = why_closed(m)
+    try:
+        if interaction.guild is None:
+            await interaction.response.edit_message(embed=ui.challenge_dm_closed(m, f"{E('decline')} Closed: {why}."),
+                                                    view=None)
+        else:
+            await interaction.response.edit_message(embed=ui.match_card(m), view=card_view(m))
+    except discord.HTTPException as exc:
+        log.info("Couldn't refresh the card for Match #%s: %s", m["id"], exc)
+    await utils.say(interaction, f"Match **#{m['id']}** is no longer open: {why}.", "error")
 
 
 async def close_dm(client: discord.Client, m, text: str) -> None:
@@ -581,7 +621,7 @@ async def accept(interaction: discord.Interaction, match_id: int):
         await utils.say(interaction, "Only the challenged player can accept.", "error")
         return
     if m["status"] != "pending":
-        await utils.say(interaction, "This challenge is no longer open.", "error")
+        await not_open(interaction, m)
         return
     if m["expires_at"] and m["expires_at"] < db.now():
         await utils.say(interaction, "This challenge has expired.", "error")
@@ -615,7 +655,7 @@ async def accept(interaction: discord.Interaction, match_id: int):
         await utils.say(interaction, f"{E('war_coin')} {exc}\nThe challenge stays open.", "error")
         return
     if not changed:
-        await utils.say(interaction, "This challenge is no longer open.", "error")
+        await not_open(interaction, db.get_match(match_id))
         return
 
     await interaction.response.defer()  # opening the room can take a moment
@@ -648,7 +688,7 @@ async def decline(interaction: discord.Interaction, match_id: int):
         return
     cur = db.run("UPDATE matches SET status='declined' WHERE id=? AND status='pending'", (match_id,))
     if cur.rowcount == 0:
-        await utils.say(interaction, "This challenge is no longer open.", "error")
+        await not_open(interaction, db.get_match(match_id))
         return
     db.add_event(match_id, interaction.user.id, "declined")
     m = db.get_match(match_id)
@@ -674,7 +714,7 @@ async def cancel(interaction: discord.Interaction, match_id: int):
         return
     cur = db.run("UPDATE matches SET status='cancelled' WHERE id=? AND status='pending'", (match_id,))
     if cur.rowcount == 0:
-        await utils.say(interaction, "This challenge is no longer open.", "error")
+        await not_open(interaction, db.get_match(match_id))
         return
     db.add_event(match_id, interaction.user.id, "cancelled")
     m = db.get_match(match_id)
@@ -687,7 +727,10 @@ async def cancel(interaction: discord.Interaction, match_id: int):
 @handler("ch_req")
 async def request_fight(interaction: discord.Interaction, match_id: int):
     m = db.get_match(match_id)
-    if m is None or not ui.is_open_call(m) or m["status"] != "pending":
+    if m is not None and m["status"] != "pending":
+        await not_open(interaction, m)
+        return
+    if m is None or not ui.is_open_call(m):
         await utils.say(interaction, "This challenge is no longer open. Someone else may have taken it.", "error")
         return
     if m["expires_at"] and m["expires_at"] < db.now():

@@ -43,6 +43,14 @@ def today(guild_id: int | None = None) -> str:
     return datetime.now(tz(guild_id)).strftime("%Y-%m-%d")
 
 
+def minutes_text(minutes: int) -> str:
+    """60 -> "1 hour", 90 -> "90 min", 120 -> "2 hours"."""
+    if minutes and minutes % 60 == 0:
+        hours = minutes // 60
+        return f"{hours} hour" + ("s" if hours != 1 else "")
+    return f"{minutes} min"
+
+
 def day_bounds(guild_id: int | None = None) -> tuple[int, int]:
     """(start of today, start of tomorrow) as unix times, in the server's timezone."""
     zone = tz(guild_id)

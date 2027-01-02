@@ -197,7 +197,8 @@ class Profile(commands.Cog):
                 f"one or **Reject** (it stays open).\n"
                 + ("**Any rank can bet against any rank**, no limit on the bet.\n" if rank_rules.COIN_RANK_GAP is None
                    else "**Coins only within one rank.** Further apart you can still play for rank, with no coins.\n")
-                + (f"Challenges wait **{db.get_int(gid, 'challenge_expiry_minutes')} min** for an answer.\n"
+                + (f"Challenges wait **{utils.minutes_text(db.get_int(gid, 'challenge_expiry_minutes'))}** to be "
+                   "accepted, then close by themselves.\n"
                    if db.get_int(gid, 'challenge_expiry_minutes') else "Challenges don't expire: cancel yours any time before it's accepted.\n")
                 + "**One match at a time**, one waiting challenge at a time. "
                 + (f"Max **{db.get_int(gid, 'player_daily_limit')}** matches a day per player. "
